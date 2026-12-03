@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lyric Studio</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:12px;background:#101018;color:#eee;font:15px system-ui,sans-serif}
+h1{font-size:20px;margin:0 0 8px}
+canvas{width:100%;max-height:45vh;object-fit:contain;background:#000;border-radius:10px}
+.top{position:sticky;top:0;background:#101018;padding-bottom:8px;z-index:2}
+section{background:#1b1b27;border-radius:12px;padding:12px;margin:10px 0}
+h2{font-size:15px;margin:0 0 8px;color:#b9a7ff}
+label{display:block;margin:8px 0 4px;font-size:13px;color:#aaa}
+input,select,textarea,button{width:100%;font:inherit;color:#eee;background:#262636;border:1px solid #3a3a50;border-radius:8px;padding:10px}
+input[type=color]{height:44px;padding:4px}
+button{background:#6d4aff;border:0;margin-top:8px;font-weight:600}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+audio{width:100%;margin-top:6px}
+.line{display:flex;gap:6px;margin-top:6px}
+.line input:first-child{width:90px;flex:none}
+#tap{font-size:20px;padding:22px;background:#ff4a8d}
+#status{white-space:pre-wrap;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>🎵 Lyric Studio</h1>
+  <canvas id="cv" width="1280" height="720"></canvas>
+  <audio id="au" controls></audio>
+</div>
+
+<section><h2>1. Song</h2>
+  <input type="file" id="song" accept="audio/*">
+</section>
+
+<section><h2>2. Lyrics</h2>
+  <textarea id="text" rows="6" placeholder="Paste lyrics, one line per row. LRC text with [mm:ss.xx] also works."></textarea>
+  <button id="load">Load lines</button>
+</section>
+
+<section><h2>3. Timing</h2>
+  <p>Press Start, then tap the pink button the moment each line begins.</p>
+  <button id="start">Start syncing from beginning</button>
+  <button id="tap">TAP: next line</button>
+  <button id="undo">Undo last tap</button>
+  <label>Shift all lines (seconds, negative = earlier)</label>
+  <div class="row"><input id="shift" type="number" step="0.1" value="-0.2"><button id="doShift" style="margin:0">Apply</button></div>
+  <label>Edit lines (time in seconds, then text)</label>
+  <div id="lines"></div>
+</section>
+
+<section><h2>4. Look</h2>
+  <label>Template</label>
+  <select id="template"><option value="neon">Neon night</option><option value="clean">Clean minimal</option><option value="sunset">Sunset karaoke</option></select>
+  <div class="row">
+    <div><label>Text colour</label><input type="color" id="color" value="#ffffff"></div>
+    <div><label>Accent</label><input type="color" id="accent" value="#ff4ad8"></div>
+  </div>
+  <label>Font</label>
+  <select id="font"><option>sans-serif</option><option>serif</option><option>monospace</option><option>cursive</option></select>
+  <label>Or upload a font (.ttf / .otf)</label><input type="file" id="fontFile" accept=".ttf,.otf">
+  <label>Animation</label>
+  <select id="anim"><option value="slide">Slide up</option><option value="fade">Fade</option><option value="zoom">Zoom</option></select>
+  <label>Text size</label><input type="range" id="size" min="4" max="14" value="8">
+  <label>Vertical position</label><input type="range" id="pos" min="15" max="85" value="50">
+  <label>Background image or video</label><input type="file" id="bg" accept="image/*,video/*">
+  <label>Background darkness</label><input type="range" id="dim" min="0" max="80" value="35">
+</section>
+
+<section><h2>5. Export</h2>
+  <label>Resolution</label>
+  <select id="res"><option value="720">720p (test first)</option><option value="1080" selected>1080p</option><option value="2160">4K</option></select>
+  <button id="export">Export MP4</button>
+  <button id="cancel" disabled>Cancel</button>
+  <div id="status"></div>
+  <a id="dl" style="color:#7fe"></a>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d'), au = $('au');
+let lines = [], next = 0, syncing = false, songFile = null;
+let bg = null, customFont = null, exporting = false, cancelled = false;
+const say = m => $('status').textContent = m;
+
+// ---------- Save lyrics and settings on this phone ----------
+const SETTINGS = ['text','template','color','accent','font','anim','size','pos','dim','res'];
+function save() {
+  try {
+    const data = { lines };
+    SETTINGS.forEach(k => data[k] = $(k).value);
+    localStorage.setItem('lyricStudio', JSON.stringify(data));
+  } catch (e) {}
+}
+function restore() {
+  try {
+    const data = JSON.parse(localStorage.getItem('lyricStudio'));
+    if (!data) return;
+    SETTINGS.forEach(k => { if (data[k] != null) $(k).value = data[k]; });
+    if ($('font').selectedIndex < 0) $('font').value = 'sans-serif';
+    lines = data.lines || [];
+    showLines();
+  } catch (e) {}
+}
+document.addEventListener('change', save);
+
+// ---------- Files ----------
+$('song').onchange = e => {
+  songFile = e.target.files[0];
+  if (songFile) au.src = URL.createObjectURL(songFile);
+};
+$('fontFile').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const face = new FontFace('myfont', await f.arrayBuffer());
+    document.fonts.add(await face.load());
+    customFont = 'myfont';
+  } catch (err) { alert('That font could not be loaded.'); }
+};
+$('font').onchange = () => customFont = null;
+$('bg').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  if (f.type.startsWith('video')) {
+    const v = document.createElement('video');
+    v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto';
+    v.src = url;
+    v.onloadeddata = () => bg = v;
+  } else {
+    const img = new Image();
+    img.onload = () => bg = img;
+    img.src = url;
+  }
+};
+
+// ---------- Lyrics and timing ----------
+$('load').onclick = () => {
+  if (lines.some(l => l.t != null) && !confirm('Replace your current timing?')) return;
+  const out = [];
+  for (const row of $('text').value.split('\n')) {
+    const stamps = [...row.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    const text = row.replace(/\[[^\]]*\]/g, '').trim();
+    if (stamps.length) stamps.forEach(m => out.push({ t: +m[1] * 60 + +m[2], text }));
+    else if (text) out.push({ t: null, text });
+  }
+  if (out.every(l => l.t != null)) out.sort((a, b) => a.t - b.t);
+  lines = out; next = 0; showLines(); save();
+};
+function showLines() {
+  $('lines').innerHTML = '';
+  lines.forEach(line => {
+    const d = document.createElement('div'); d.className = 'line';
+    const t = document.createElement('input'); t.type = 'number'; t.step = '0.1';
+    t.value = line.t == null ? '' : line.t.toFixed(2);
+    t.onchange = () => line.t = t.value === '' ? null : +t.value;
+    const x = document.createElement('input'); x.value = line.text;
+    x.onchange = () => line.text = x.value;
+    d.append(t, x); $('lines').append(d);
+  });
+}
+$('start').onclick = () => {
+  if (!songFile || !lines.length) return alert('Add a song and load lyrics first.');
+  lines.forEach(l => l.t = null);
+  next = 0; syncing = true; showLines();
+  au.currentTime = 0; au.play();
+};
+$('tap').onclick = () => {
+  if (!syncing || next >= lines.length) return;
+  lines[next++].t = au.currentTime;
+  if (next === lines.length) syncing = false;
+  showLines(); save();
+};
+$('undo').onclick = () => {
+  if (next === 0) return;
+  lines[--next].t = null; syncing = true;
+  au.currentTime = Math.max(0, au.currentTime - 4);
+  showLines(); save();
+};
+$('doShift').onclick = () => {
+  const s = +$('shift').value || 0;
+  lines.forEach(l => { if (l.t != null) l.t = Math.max(0, l.t + s); });
+  showLines(); save();
+};
+
+// ---------- Drawing (used by both preview and export) ----------
+const THEMES = {
+  neon:   { top: '#12002b', bottom: '#00152e', glow: true,  upcoming: true },
+  clean:  { top: '#17171c', bottom: '#17171c', glow: false, upcoming: false },
+  sunset: { top: '#3b1255', bottom: '#c2553b', glow: false, upcoming: true, karaoke: true }
+};
+function wrap(text, maxW) {
+  const rows = []; let row = '';
+  for (const word of text.split(' ')) {
+    const test = row ? row + ' ' + word : word;
+    if (row && ctx.measureText(test).width > maxW) { rows.push(row); row = word; }
+    else row = test;
+  }
+  if (row) rows.push(row);
+  return rows;
+}
+function draw(time) {
+  const W = cv.width, H = cv.height, th = THEMES[$('template').value];
+  ctx.save();
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, th.top); g.addColorStop(1, th.bottom);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  if (bg) {
+    const bw = bg.videoWidth || bg.naturalWidth, bh = bg.videoHeight || bg.naturalHeight;
+    const s = Math.max(W / bw, H / bh) * (1.04 + 0.03 * Math.sin(time / 8)); // slow zoom
+    ctx.drawImage(bg, (W - bw * s) / 2, (H - bh * s) / 2, bw * s, bh * s);
+    ctx.fillStyle = `rgba(0,0,0,${$('dim').value / 100})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  const timed = lines.filter(l => l.t != null).sort((a, b) => a.t - b.t);
+  let i = -1;
+  while (i + 1 < timed.length && timed[i + 1].t <= time) i++;
+  if (i >= 0 && timed[i].text) {
+    const line = timed[i];
+    const end = timed[i + 1] ? timed[i + 1].t : line.t + 6;
+    const p = Math.min(1, (time - line.t) / 0.35);
+    const ease = 1 - Math.pow(1 - p, 3);
+    const size = Math.min(W, H) * $('size').value / 100;
+    const font = `bold ${size}px ${customFont || $('font').value}`;
+    ctx.font = font; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    const rows = wrap(line.text, W * 0.85);
+    const lh = size * 1.25, cy = H * $('pos').value / 100;
+    const anim = $('anim').value;
+
+    ctx.save();
+    ctx.globalAlpha = ease;
+    ctx.translate(W / 2, cy + (anim === 'slide' ? (1 - ease) * size : 0));
+    if (anim === 'zoom') ctx.scale(0.7 + 0.3 * ease, 0.7 + 0.3 * ease);
+    if (th.glow) { ctx.shadowColor = $('accent').value; ctx.shadowBlur = size * 0.4; }
+    else { ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = size * 0.15; }
+
+    const total = rows.reduce((n, r) => n + r.length, 0);
+    let filled = total * Math.min(1, (time - line.t) / Math.max(0.5, (end - line.t) * 0.9));
+    rows.forEach((r, k) => {
+      const w = ctx.measureText(r).width;
+      const x = -w / 2, y = (k - (rows.length - 1) / 2) * lh;
+      ctx.fillStyle = $('color').value;
+      ctx.fillText(r, x, y);
+      if (th.karaoke && filled > 0) {
+        ctx.save(); ctx.beginPath();
+        ctx.rect(x, y - lh / 2, w * Math.min(1, filled / r.length), lh); ctx.clip();
+        ctx.fillStyle = $('accent').value;
+        ctx.fillText(r, x, y);
+        ctx.restore();
+      }
+      filled -= r.length;
+    });
+    ctx.restore();
+
+    if (th.upcoming && timed[i + 1]) {
+      ctx.globalAlpha = 0.4; ctx.fillStyle = $('color').value;
+      ctx.textAlign = 'center';
+      ctx.font = `${size * 0.55}px ${customFont || $('font').value}`;
+      ctx.fillText(timed[i + 1].text, W / 2, cy + rows.length * lh / 2 + size * 0.8, W * 0.85);
+    }
+  }
+  ctx.restore();
+}
+function preview() {
+  if (!exporting) {
+    if (bg && bg.play) {
+      if (au.paused) bg.pause();
+      else if (bg.paused) bg.play().catch(() => {});
+    }
+    draw(au.currentTime);
+  }
+  requestAnimationFrame(preview);
+}
+
+// ---------- Export ----------
+function seekVideo(v, t) {
+  return new Promise(resolve => {
+    if (Math.abs(v.currentTime - t) < 0.001) return resolve();
+    const done = () => { clearTimeout(timer); v.removeEventListener('seeked', done); resolve(); };
+    const timer = setTimeout(done, 2000);
+    v.addEventListener('seeked', done);
+    v.currentTime = t;
+  });
+}
+function slice(buf, from, length) {
+  const part = new AudioBuffer({ length, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate });
+  for (let c = 0; c < buf.numberOfChannels; c++)
+    part.copyToChannel(buf.getChannelData(c).subarray(from, from + length), c);
+  return part;
+}
+$('cancel').onclick = () => cancelled = true;
+$('export').onclick = async () => {
+  if (!songFile) return alert('Add a song first.');
+  if (!lines.some(l => l.t != null)) return alert('Time your lyrics first.');
+  if (!window.VideoEncoder) return alert('Open this page in an up-to-date Chrome, from an https:// address.');
+
+  exporting = true; cancelled = false; au.pause();
+  $('export').disabled = true; $('cancel').disabled = false; $('dl').textContent = '';
+  let output, lock, audioCtx;
+  try {
+    lock = await navigator.wakeLock?.request('screen').catch(() => null);
+    say('Loading encoder…');
+    const MB = await import('https://cdn.jsdelivr.net/npm/mediabunny@1/+esm');
+
+    const H = +$('res').value, W = H * 16 / 9, fps = 30;
+    const bitrate = { 720: 5e6, 1080: 8e6, 2160: 35e6 }[H];
+    if (!await MB.canEncodeVideo('avc', { width: W, height: H, bitrate }))
+      throw new Error('This phone cannot encode ' + H + 'p. Choose a lower resolution.');
+    const audioCodec = await MB.getFirstEncodableAudioCodec(['aac', 'opus'], { bitrate: 192000 });
+    if (!audioCodec) throw new Error('No audio encoder available in this browser.');
+
+    say('Reading audio…');
+    audioCtx = new AudioContext({ sampleRate: 48000 });
+    const audio = await audioCtx.decodeAudioData(await songFile.arrayBuffer());
+
+    cv.width = W; cv.height = H;
+    output = new MB.Output({ format: new MB.Mp4OutputFormat(), target: new MB.BufferTarget() });
+    const video = new MB.CanvasSource(cv, { codec: 'avc', bitrate });
+    const sound = new MB.AudioBufferSource({ codec: audioCodec, bitrate: 192000 });
+    output.addVideoTrack(video, { frameRate: fps });
+    output.addAudioTrack(sound);
+    await output.start();
+    if (bg && bg.pause) bg.pause();
+
+    const frames = Math.ceil(audio.duration * fps);
+    let sent = 0;
+    for (let f = 0; f < frames; f++) {
+      if (cancelled) throw new Error('Cancelled.');
+      const t = f / fps;
+      if (f % fps === 0 && sent < audio.length) { // one second of audio at a time
+        const n = Math.min(audio.sampleRate, audio.length - sent);
+        await sound.add(slice(audio, sent, n));
+        sent += n;
+      }
+      if (bg && bg.play) await seekVideo(bg, t % bg.duration);
+      draw(t);
+      await video.add(t, 1 / fps);
+      if (f % 15 === 0) {
+        say(`Rendering ${Math.floor(f / frames * 100)}%  Keep this screen open.`);
+        await new Promise(r => setTimeout(r));
+      }
+    }
+    say('Finishing…');
+    await output.finalize();
+    const blob = new Blob([output.target.buffer], { type: 'video/mp4' });
+    $('dl').href = URL.createObjectURL(blob);
+    $('dl').download = songFile.name.replace(/\.[^.]+$/, '') + '-lyrics.mp4';
+    $('dl').textContent = `⬇ Save video (${(blob.size / 1e6).toFixed(0)} MB)`;
+    say('Done!' + (audioCodec === 'opus' ? ' (Audio saved as Opus.)' : ''));
+  } catch (err) {
+    if (output) await output.cancel().catch(() => {});
+    say('Export stopped: ' + err.message);
+  } finally {
+    cv.width = 1280; cv.height = 720;
+    exporting = false;
+    $('export').disabled = false; $('cancel').disabled = true;
+    lock?.release(); audioCtx?.close();
+  }
+};
+
+restore();
+preview();
+</script>
+</body>
+</html>
