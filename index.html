@@ -42,7 +42,7 @@ audio{width:100%;margin-top:6px}
 <section><h2>2. Lyrics</h2>
   <textarea id="text" rows="6" placeholder="Paste lyrics, one line per row. LRC text with [mm:ss.xx] also works."></textarea>
   <button id="load">Load lines</button>
-  <button id="auto">✨ Auto lyrics (English songs)</button>
+  <button id="auto">✨ Auto lyrics (English, light)</button>
   <div id="autoStatus" style="margin-top:8px"></div>
 </section>
 
@@ -197,8 +197,9 @@ const WORKER = `
 import { pipeline } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3';
 self.onmessage = async e => {
   try {
-    const asr = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base.en', {
+    const asr = await pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny.en', {
       dtype: 'q8',
+      session_options: { enableCpuMemArena: false, enableMemPattern: false },
       progress_callback: p => {
         if (p.status === 'progress') self.postMessage({ note: 'Downloading model: ' + p.file.split('/').pop() + ' ' + Math.round(p.progress) + '%' });
       }
