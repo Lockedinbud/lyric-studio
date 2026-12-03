@@ -42,6 +42,8 @@ audio{width:100%;margin-top:6px}
 <section><h2>2. Lyrics</h2>
   <textarea id="text" rows="6" placeholder="Paste lyrics, one line per row. LRC text with [mm:ss.xx] also works."></textarea>
   <button id="load">Load lines</button>
+  <button id="auto">✨ Auto lyrics (English songs)</button>
+  <div id="autoStatus" style="margin-top:8px"></div>
 </section>
 
 <section><h2>3. Timing</h2>
@@ -188,6 +190,73 @@ $('doShift').onclick = () => {
   const s = +$('shift').value || 0;
   lines.forEach(l => { if (l.t != null) l.t = Math.max(0, l.t + s); });
   showLines(); save();
+};
+
+// ---------- Auto lyrics (speech model runs on this phone) ----------
+const WORKER = `
+import { pipeline } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3';
+self.onmessage = async e => {
+  try {
+    const asr = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base.en', {
+      dtype: 'q8',
+      progress_callback: p => {
+        if (p.status === 'progress') self.postMessage({ note: 'Downloading model: ' + p.file.split('/').pop() + ' ' + Math.round(p.progress) + '%' });
+      }
+    });
+    self.postMessage({ note: 'Listening to the song… this can take several minutes. Keep this screen open.' });
+    const out = await asr(e.data, { return_timestamps: true, chunk_length_s: 30, stride_length_s: 5 });
+    self.postMessage({ chunks: out.chunks });
+  } catch (err) { self.postMessage({ error: String(err.message || err) }); }
+};`;
+function toLines(chunks, duration) {
+  const out = [];
+  for (const c of chunks) {
+    const text = c.text.replace(/\[[^\]]*\]|\([^)]*\)|♪/g, '').trim();
+    if (!text) continue;
+    const start = c.timestamp[0], end = c.timestamp[1] ?? Math.min(duration, start + 6);
+    const words = text.split(/\s+/), parts = Math.ceil(words.length / 8), per = Math.ceil(words.length / parts);
+    for (let i = 0; i < words.length; i += per)
+      out.push({ t: start + (end - start) * i / words.length, text: words.slice(i, i + per).join(' ') });
+  }
+  return out;
+}
+$('auto').onclick = async () => {
+  const note = m => $('autoStatus').textContent = m;
+  if (!songFile) return alert('Add a song first.');
+  if (lines.length && !confirm('Replace your current lyrics?')) return;
+  $('auto').disabled = true;
+  let worker, lock, audioCtx;
+  const finish = () => { worker?.terminate(); lock?.release(); $('auto').disabled = false; };
+  try {
+    lock = await navigator.wakeLock?.request('screen').catch(() => null);
+    note('Reading song…');
+    audioCtx = new AudioContext({ sampleRate: 16000 });
+    const buf = await audioCtx.decodeAudioData(await songFile.arrayBuffer());
+    audioCtx.close();
+    const mono = new Float32Array(buf.length);
+    for (let c = 0; c < buf.numberOfChannels; c++)
+      buf.getChannelData(c).forEach((v, i) => mono[i] += v / buf.numberOfChannels);
+    worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' })), { type: 'module' });
+    worker.onerror = () => { note('Auto lyrics could not start. Check your internet and try again.'); finish(); };
+    worker.onmessage = e => {
+      const d = e.data;
+      if (d.note) return note(d.note);
+      if (d.error) note('Auto lyrics stopped: ' + d.error);
+      else {
+        const found = toLines(d.chunks, buf.duration);
+        if (!found.length) note('No words were recognised. Paste the lyrics and tap along instead.');
+        else {
+          lines = found; next = 0; syncing = false;
+          $('text').value = lines.map(l => l.text).join('\n');
+          showLines(); save();
+          note('Found ' + lines.length + ' lines. Play the song and fix any mistakes under Timing.');
+        }
+      }
+      finish();
+    };
+    note('Starting… the first time needs a model download.');
+    worker.postMessage(mono, [mono.buffer]);
+  } catch (err) { note('Auto lyrics stopped: ' + err.message); finish(); }
 };
 
 // ---------- Drawing (used by both preview and export) ----------
