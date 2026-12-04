@@ -59,7 +59,7 @@ audio{width:100%;margin-top:6px}
 
 <section><h2>4. Look</h2>
   <label>Template</label>
-  <select id="template"><option value="neon">Neon night</option><option value="clean">Clean minimal</option><option value="sunset">Sunset karaoke</option></select>
+  <select id="template"><option value="crimson">Crimson night (dark anime)</option><option value="neon">Neon night</option><option value="clean">Clean minimal</option><option value="sunset">Sunset karaoke</option></select>
   <div class="row">
     <div><label>Text colour</label><input type="color" id="color" value="#ffffff"></div>
     <div><label>Accent</label><input type="color" id="accent" value="#ff4ad8"></div>
@@ -68,7 +68,7 @@ audio{width:100%;margin-top:6px}
   <select id="font"><option>sans-serif</option><option>serif</option><option>monospace</option><option>cursive</option></select>
   <label>Or upload a font (.ttf / .otf)</label><input type="file" id="fontFile" accept=".ttf,.otf">
   <label>Animation</label>
-  <select id="anim"><option value="slide">Slide up</option><option value="fade">Fade</option><option value="zoom">Zoom</option></select>
+  <select id="anim"><option value="slam">Slam in</option><option value="slide">Slide up</option><option value="fade">Fade</option><option value="zoom">Zoom</option></select>
   <label>Text size</label><input type="range" id="size" min="4" max="14" value="8">
   <label>Vertical position</label><input type="range" id="pos" min="15" max="85" value="50">
   <label>Background image or video</label><input type="file" id="bg" accept="image/*,video/*">
@@ -262,6 +262,7 @@ $('auto').onclick = async () => {
 
 // ---------- Drawing (used by both preview and export) ----------
 const THEMES = {
+  crimson: { top: '#050308', bottom: '#2a040c', glow: true, upcoming: true, dark: true },
   neon:   { top: '#12002b', bottom: '#00152e', glow: true,  upcoming: true },
   clean:  { top: '#17171c', bottom: '#17171c', glow: false, upcoming: false },
   sunset: { top: '#3b1255', bottom: '#c2553b', glow: false, upcoming: true, karaoke: true }
@@ -275,6 +276,54 @@ function wrap(text, maxW) {
   }
   if (row) rows.push(row);
   return rows;
+}
+// Original scenery: red moon, hooded swordsman, lightning, embers
+const rnd = n => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
+function scenery(time, W, H) {
+  const u = H / 100;
+  if (!bg) {
+    const mx = W * 0.74, my = H * 0.3;
+    const halo = ctx.createRadialGradient(mx, my, 10 * u, mx, my, 45 * u);
+    halo.addColorStop(0, 'rgba(255,30,60,.55)'); halo.addColorStop(1, 'rgba(255,0,40,0)');
+    ctx.fillStyle = halo; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#b3122e'; ctx.beginPath(); ctx.arc(mx, my, 17 * u, 0, 7); ctx.fill();
+    const shape = pts => { ctx.beginPath(); pts.forEach(([x, y]) => ctx.lineTo(W * 0.16 + x * u, H + y * u)); ctx.fill(); };
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.moveTo(0, H);
+    for (let i = 0; i <= 12; i++) ctx.lineTo(W * i / 12, H - (8 + rnd(i) * 9) * u);
+    ctx.lineTo(W, H); ctx.fill();
+    const sway = Math.sin(time * 1.5) * 2;
+    shape([[-13 - sway, -4], [-6, -38], [-4, -44], [0, -52], [5, -45], [6, -38], [11, -4]]);
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 1.1 * u;
+    ctx.beginPath(); ctx.moveTo(W * 0.16 + 4 * u, H - 30 * u); ctx.lineTo(W * 0.16 + 27 * u, H - 50 * u); ctx.stroke();
+  }
+  const beat = Math.floor(time / 3.7), age = time - beat * 3.7; // lightning
+  if (age < 0.25) {
+    let x = W * rnd(beat + 5), y = 0;
+    ctx.strokeStyle = `rgba(255,190,200,${1 - age * 4})`; ctx.lineWidth = 0.4 * u;
+    ctx.beginPath(); ctx.moveTo(x, y);
+    for (let i = 0; i < 9; i++) { x += (rnd(beat * 11 + i) - 0.5) * 12 * u; y += 8 * u; ctx.lineTo(x, y); }
+    ctx.stroke();
+  }
+  for (let i = 0; i < 70; i++) { // rising embers
+    const y = H - ((time * (4 + rnd(i) * 10) * u + rnd(i + 200) * H) % H);
+    const x = rnd(i + 100) * W + Math.sin(time + i) * 2 * u;
+    ctx.fillStyle = `rgba(255,${60 + rnd(i + 300) * 100 | 0},40,${0.25 + 0.6 * y / H})`;
+    ctx.beginPath(); ctx.arc(x, y, (0.15 + rnd(i + 400) * 0.45) * u, 0, 7); ctx.fill();
+  }
+}
+function speedLines(age, W, H) {
+  if (age > 0.4) return;
+  ctx.fillStyle = `rgba(255,255,255,${0.35 * (1 - age / 0.4)})`;
+  const R = Math.hypot(W, H) / 2;
+  for (let i = 0; i < 50; i++) {
+    const a = rnd(i) * 6.283, r = R * (0.55 + rnd(i + 50) * 0.25);
+    ctx.beginPath();
+    ctx.moveTo(W / 2 + Math.cos(a) * r, H / 2 + Math.sin(a) * r);
+    ctx.lineTo(W / 2 + Math.cos(a - 0.008) * R, H / 2 + Math.sin(a - 0.008) * R);
+    ctx.lineTo(W / 2 + Math.cos(a + 0.008) * R, H / 2 + Math.sin(a + 0.008) * R);
+    ctx.fill();
+  }
 }
 function draw(time) {
   const W = cv.width, H = cv.height, th = THEMES[$('template').value];
@@ -291,6 +340,8 @@ function draw(time) {
     ctx.fillRect(0, 0, W, H);
   }
 
+  if (th.dark) scenery(time, W, H);
+
   const timed = lines.filter(l => l.t != null).sort((a, b) => a.t - b.t);
   let i = -1;
   while (i + 1 < timed.length && timed[i + 1].t <= time) i++;
@@ -306,10 +357,16 @@ function draw(time) {
     const lh = size * 1.25, cy = H * $('pos').value / 100;
     const anim = $('anim').value;
 
+    if (th.dark) speedLines(time - line.t, W, H);
     ctx.save();
     ctx.globalAlpha = ease;
     ctx.translate(W / 2, cy + (anim === 'slide' ? (1 - ease) * size : 0));
     if (anim === 'zoom') ctx.scale(0.7 + 0.3 * ease, 0.7 + 0.3 * ease);
+    if (anim === 'slam') {
+      const z = 1 + (1 - ease) * 0.9, shake = (1 - p) * size * 0.12;
+      ctx.translate(Math.sin(time * 90) * shake, Math.cos(time * 70) * shake);
+      ctx.scale(z, z);
+    }
     if (th.glow) { ctx.shadowColor = $('accent').value; ctx.shadowBlur = size * 0.4; }
     else { ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = size * 0.15; }
 
@@ -438,6 +495,12 @@ $('export').onclick = async () => {
 };
 
 restore();
+try {
+  if (!localStorage.getItem('lyricStudioV2')) {
+    $('template').value = 'crimson'; $('anim').value = 'slam'; $('accent').value = '#ff1f3d';
+    localStorage.setItem('lyricStudioV2', '1'); save();
+  }
+} catch (e) {}
 preview();
 </script>
 </body>
