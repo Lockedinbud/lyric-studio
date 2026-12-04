@@ -26,6 +26,9 @@ audio{width:100%;margin-top:6px}
 .line input:first-child{width:90px;flex:none}
 #tap{font-size:20px;padding:22px;background:#ff4a8d}
 #status{white-space:pre-wrap;margin-top:8px}
+summary{padding:14px 4px;color:#aaa}
+#go{font-size:20px;padding:20px;background:#d4163c}
+#dl{display:block;font-size:20px;padding:12px 0}
 </style>
 </head>
 <body>
@@ -46,6 +49,8 @@ audio{width:100%;margin-top:6px}
 <section><h2>2. Lyrics</h2>
   <textarea id="text" rows="6" placeholder="Paste lyrics, one line per row. LRC text with [mm:ss.xx] also works."></textarea>
   <button id="load">Load lines</button>
+  <button id="align">✨ AI: time my pasted lyrics</button>
+  <div id="alignStatus" style="margin-top:8px"></div>
 </section>
 
 <section><h2>3. Timing</h2>
@@ -239,6 +244,71 @@ $('auto').onclick = async () => {
     note('Finished. Check the status under Export.');
   } catch (err) { note('Stopped: ' + err.message); }
   $('auto').disabled = false;
+};
+
+// ---------- AI timing for pasted lyrics ----------
+const norm = w => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+// Match pasted words to heard words, in order; unmatched lines are spread between matched ones
+function alignLines(rows, heard, duration) {
+  const mine = [];
+  rows.forEach((r, line) => r.split(/\s+/).forEach(w => { if (norm(w)) mine.push({ w: norm(w), line }); }));
+  const ai = heard.map(h => ({ w: norm(h.word), t: h.start }));
+  const n = mine.length, m = ai.length;
+  const L = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = mine[i].w === ai[j].w ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const at = new Array(n).fill(null);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (mine[i].w === ai[j].w) at[i++] = ai[j++].t;
+    else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+  }
+  const matched = at.filter(t => t != null).length;
+  const anchors = [];
+  at.forEach((t, i) => { if (t != null) anchors.push([i, t]); });
+  const timeAt = i => {
+    let a = [0, anchors.length ? Math.max(0, anchors[0][1] - anchors[0][0] * 0.4) : 0], b = [n, duration];
+    for (const k of anchors) { if (k[0] <= i) a = k; else { b = k; break; } }
+    return a[1] + (b[1] - a[1]) * (i - a[0]) / Math.max(1, b[0] - a[0]);
+  };
+  let first = 0;
+  const out = rows.map((text, line) => {
+    const t = timeAt(first);
+    first += mine.filter(x => x.line === line).length;
+    return { t, text };
+  });
+  return { lines: out, score: n ? matched / n : 0 };
+}
+$('align').onclick = async () => {
+  const note = m => $('alignStatus').textContent = m;
+  const key = $('key').value.trim();
+  const rows = $('text').value.split('\n').map(r => r.replace(/\[[^\]]*\]/g, '').trim()).filter(Boolean);
+  if (!songFile) return alert('Choose a song first.');
+  if (!key) return alert('Paste your Groq key at the top first.');
+  if (rows.length < 3) return alert('Paste the full lyrics first, one line per row.');
+  if (songFile.size > 25e6) return alert('This file is over 25 MB. Use an MP3.');
+  let ok = false;
+  $('align').disabled = true;
+  try {
+    note('AI is listening to find the timing…');
+    const form = new FormData();
+    form.append('file', songFile);
+    form.append('model', 'whisper-large-v3');
+    form.append('language', 'en');
+    form.append('response_format', 'verbose_json');
+    form.append('timestamp_granularities[]', 'word');
+    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions',
+      { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: form });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || 'Error ' + res.status);
+    const r = alignLines(rows, data.words || [], data.duration);
+    if (r.score === 0) throw new Error('The AI could not match any words. Use tap timing instead.');
+    lines = r.lines; next = 0; syncing = false; showLines(); save();
+    au.currentTime = 0; ok = true;
+    note('Matched ' + Math.round(r.score * 100) + '% of your words. ' +
+      (r.score < 0.5 ? 'That is low, so watch the video carefully.' : 'Now making your video.'));
+  } catch (err) { note('Stopped: ' + err.message); }
+  $('align').disabled = false;
+  return ok;
 };
 
 // ---------- Drawing (used by both preview and export) ----------
@@ -483,6 +553,41 @@ try {
   }
 } catch (e) {}
 preview();
+</script>
+<script>
+// ---------- Simple screen: everything extra is tucked under "More options" ----------
+(() => {
+  const el = (tag, props) => Object.assign(document.createElement(tag), props);
+  const old = [...document.querySelectorAll('body > section')];
+  const main = el('section'), more = el('details'), keyBox = el('div');
+  const go = el('button', { id: 'go', textContent: '🎬 Make my video' });
+  const keyLabel = $('key').previousElementSibling;
+  keyBox.append(keyLabel, $('key'));
+  $('text').placeholder = 'Paste the song lyrics here, one line per row. (Or leave empty and the AI will guess.)';
+  $('text').value = '';
+  main.append(el('h2', { textContent: '1. Choose your song' }), $('song'),
+    el('h2', { textContent: '2. Paste the lyrics' }), $('text'), keyBox, go,
+    $('autoStatus'), $('alignStatus'), $('status'), $('dl'));
+  more.append(el('summary', { textContent: '⚙ More options' }), ...old);
+  document.querySelector('.top').after(main, more);
+  keyBox.hidden = !!$('key').value;
+  const change = el('button', { textContent: 'Change Groq key' });
+  change.onclick = () => { keyBox.hidden = false; keyBox.scrollIntoView(); };
+  more.append(change);
+  go.onclick = async () => {
+    const count = $('text').value.split('\n').filter(r => r.trim()).length;
+    if (!$('song').files[0]) return alert('Choose a song first.');
+    if (!$('key').value.trim()) { keyBox.hidden = false; return alert('Paste your Groq key first.'); }
+    if (count === 1 || count === 2) return alert('Paste the full lyrics, or leave the box empty.');
+    go.disabled = true;
+    ['autoStatus', 'alignStatus', 'status', 'dl'].forEach(id => $(id).textContent = '');
+    try {
+      if (!count) await $('auto').onclick();
+      else if (await $('align').onclick()) await $('export').onclick();
+    } finally { go.disabled = false; }
+  };
+  $('auto').hidden = $('align').hidden = true;
+})();
 </script>
 </body>
 </html>
