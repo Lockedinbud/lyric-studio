@@ -555,38 +555,36 @@ try {
 preview();
 </script>
 <script>
-// ---------- Simple screen: everything extra is tucked under "More options" ----------
+// ---------- One simple screen; the AI places the lyrics ----------
 (() => {
   const el = (tag, props) => Object.assign(document.createElement(tag), props);
+  const h = t => el('h2', { textContent: t, style: 'margin-top:16px' });
   const old = [...document.querySelectorAll('body > section')];
-  const main = el('section'), more = el('details'), keyBox = el('div');
+  const main = el('section'), store = el('div', { hidden: true }), keyBox = el('div');
   const go = el('button', { id: 'go', textContent: '🎬 Make my video' });
-  const keyLabel = $('key').previousElementSibling;
-  keyBox.append(keyLabel, $('key'));
-  $('text').placeholder = 'Paste the song lyrics here, one line per row. (Or leave empty and the AI will guess.)';
+  keyBox.append($('key').previousElementSibling, $('key'));
+  $('text').placeholder = 'Paste the full lyrics here, one line per row.';
   $('text').value = '';
-  main.append(el('h2', { textContent: '1. Choose your song' }), $('song'),
-    el('h2', { textContent: '2. Paste the lyrics' }), $('text'), keyBox, go,
-    $('autoStatus'), $('alignStatus'), $('status'), $('dl'));
-  more.append(el('summary', { textContent: '⚙ More options' }), ...old);
-  document.querySelector('.top').after(main, more);
+  main.append(h('Song'), $('song'),
+    h('Background picture or video (optional)'), $('bg'),
+    h('Font'), $('font'), el('label', { textContent: 'Or upload your own font file (.ttf / .otf)' }), $('fontFile'),
+    h('Lyrics'), $('text'), keyBox, go, $('alignStatus'), $('status'), $('dl'));
+  store.append(...old);
+  $('au').hidden = true;
+  document.querySelector('.top').after(main, store);
+  $('res').value = '720'; $('template').value = 'crimson'; $('anim').value = 'slam';
   keyBox.hidden = !!$('key').value;
-  const change = el('button', { textContent: 'Change Groq key' });
-  change.onclick = () => { keyBox.hidden = false; keyBox.scrollIntoView(); };
-  more.append(change);
   go.onclick = async () => {
-    const count = $('text').value.split('\n').filter(r => r.trim()).length;
     if (!$('song').files[0]) return alert('Choose a song first.');
+    if ($('text').value.split('\n').filter(r => r.trim()).length < 3) return alert('Paste the full lyrics, one line per row.');
     if (!$('key').value.trim()) { keyBox.hidden = false; return alert('Paste your Groq key first.'); }
-    if (count === 1 || count === 2) return alert('Paste the full lyrics, or leave the box empty.');
     go.disabled = true;
-    ['autoStatus', 'alignStatus', 'status', 'dl'].forEach(id => $(id).textContent = '');
+    ['alignStatus', 'status', 'dl'].forEach(id => $(id).textContent = '');
     try {
-      if (!count) await $('auto').onclick();
-      else if (await $('align').onclick()) await $('export').onclick();
+      if (await $('align').onclick()) await $('export').onclick();
+      else if (/api key|401/i.test($('alignStatus').textContent)) keyBox.hidden = false;
     } finally { go.disabled = false; }
   };
-  $('auto').hidden = $('align').hidden = true;
 })();
 </script>
 </body>
