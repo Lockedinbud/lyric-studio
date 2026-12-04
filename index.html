@@ -28,6 +28,7 @@ audio{width:100%;margin-top:6px}
 #tap{font-size:20px;padding:22px;background:#ff4a8d}
 #status{white-space:pre-wrap;margin-top:8px}
 summary{padding:14px 4px;color:#aaa}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.grid button{margin:0;padding:4px;background:#262636;border:2px solid transparent;font-weight:400;font-size:12px}.grid img{width:100%;display:block;border-radius:5px}.grid .on{border-color:#ff4a8d}
 #go{font-size:20px;padding:20px;background:#d4163c}
 #dl{display:block;font-size:20px;padding:12px 0}
 </style>
@@ -67,7 +68,7 @@ summary{padding:14px 4px;color:#aaa}
 
 <section><h2>4. Look</h2>
   <label>Template</label>
-  <select id="template"><option value="sky">Soft sky</option><option value="crimson">Crimson night (dark anime)</option><option value="neon">Neon night</option><option value="clean">Clean minimal</option><option value="sunset">Sunset karaoke</option></select>
+  <select id="template"><option value="sky">Soft sky</option><option value="stars">Starry night</option><option value="hills">Sunset hills</option><option value="ocean">Moon ocean</option><option value="sakura">Sakura</option><option value="crimson">Crimson night (dark anime)</option><option value="neon">Neon night</option><option value="clean">Clean minimal</option><option value="sunset">Sunset karaoke</option></select>
   <div class="row">
     <div><label>Text colour</label><input type="color" id="color" value="#ffffff"></div>
     <div><label>Accent</label><input type="color" id="accent" value="#ff4ad8"></div>
@@ -319,6 +320,10 @@ $('align').onclick = async () => {
 
 // ---------- Drawing (used by both preview and export) ----------
 const THEMES = {
+  stars:  { top: '#02030f', bottom: '#1b2350', soft: true, scene: 'stars' },
+  hills:  { top: '#35175c', bottom: '#ff9a5a', soft: true, scene: 'hills' },
+  ocean:  { top: '#041a33', bottom: '#0d5c7a', soft: true, scene: 'ocean' },
+  sakura: { top: '#2a1030', bottom: '#8a3a66', soft: true, scene: 'sakura' },
   sky: { top: '#2b1b6b', bottom: '#d9728f', soft: true },
   crimson: { top: '#050308', bottom: '#2a040c', glow: true, upcoming: true, dark: true },
   neon:   { top: '#12002b', bottom: '#00152e', glow: true,  upcoming: true },
@@ -383,6 +388,35 @@ function speedLines(age, W, H) {
     ctx.fill();
   }
 }
+// Built-in pictures, all drawn in code
+function builtIn(kind, time, W, H) {
+  const dot = (x, y, r, c) => { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); };
+  const u = H / 100;
+  if (kind === 'stars') for (let i = 0; i < 180; i++)
+    dot(rnd(i) * W, rnd(i + 500) * H, (0.08 + rnd(i + 900) * 0.3) * u, `rgba(255,255,255,${0.4 + 0.5 * Math.abs(Math.sin(time + i))})`);
+  if (kind === 'hills') {
+    dot(W * 0.5, H * 0.68, 18 * u, '#ffd27a');
+    ['#7a2f63', '#4a1d52', '#220e36'].forEach((c, k) => {
+      ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(0, H);
+      for (let x = 0; x <= 40; x++) ctx.lineTo(W * x / 40, H * (0.68 + k * 0.1) + Math.sin(x / 5 + k * 2) * 6 * u);
+      ctx.lineTo(W, H); ctx.fill();
+    });
+  }
+  if (kind === 'ocean') {
+    dot(W * 0.75, H * 0.22, 9 * u, '#e8f6ff');
+    for (let i = 0; i < 90; i++) {
+      const y = H * 0.62 + rnd(i) * H * 0.38;
+      const x = (rnd(i + 70) * W + Math.sin(time * 0.8 + i) * 4 * u) % W;
+      ctx.fillStyle = 'rgba(200,235,255,.3)'; ctx.fillRect(x, y, (3 + rnd(i + 30) * 10) * u, 0.35 * u);
+    }
+  }
+  if (kind === 'sakura') for (let i = 0; i < 60; i++) {
+    const y = (rnd(i) * H + time * (5 + rnd(i + 9) * 8) * u) % H;
+    const x = (rnd(i + 80) * W + Math.sin(time + i) * 5 * u + W) % W;
+    ctx.fillStyle = 'rgba(255,175,205,.8)'; ctx.beginPath();
+    ctx.ellipse(x, y, 1.4 * u, 0.7 * u, time + i, 0, 7); ctx.fill();
+  }
+}
 function draw(time) {
   const W = cv.width, H = cv.height, th = THEMES[$('template').value];
   ctx.save();
@@ -408,7 +442,8 @@ function draw(time) {
   }
 
   if (th.dark) scenery(time, W, H);
-  if (th.soft && !bg) { // drifting soft clouds
+  if (th.scene && !bg) builtIn(th.scene, time, W, H);
+  if (th.soft && !th.scene && !bg) { // drifting soft clouds
     for (let i = 0; i < 26; i++) {
       const r = H * (0.15 + rnd(i) * 0.3);
       const x = (rnd(i + 20) * (W + 2 * r) + time * (4 + rnd(i + 40) * 8)) % (W + 2 * r) - r;
@@ -602,14 +637,20 @@ preview();
   const h = t => el('h2', { textContent: t, style: 'margin-top:16px' });
   const old = [...document.querySelectorAll('body > section')];
   const main = el('section'), store = el('div', { hidden: true }), keyBox = el('div');
+  const scenes = el('div', { className: 'grid' }), fonts = el('div', { className: 'grid' });
+  const gallery = el('button', { textContent: '🖼 Add from gallery (optional)' });
+  gallery.onclick = () => { $('bg').accept = 'image/*'; $('bg').click(); };
+  const clip = el('button', { textContent: '🎞 Use a video clip (optional)' });
+  clip.onclick = () => { $('bg').accept = 'video/*'; $('bg').click(); };
+  $('bg').accept = 'image/*'; $('bg').hidden = true;
+  const mark = (box, b) => [...box.children].forEach(c => c.classList.toggle('on', c === b));
   const go = el('button', { id: 'go', textContent: '🎬 Make my video' });
   keyBox.append($('key').previousElementSibling, $('key'));
   $('text').placeholder = 'Paste the full lyrics here, one line per row.';
   $('text').value = '';
   main.append(h('Song'), $('song'),
-    h('Style'), $('template'),
-    h('Pictures (pick several) or one video (optional)'), $('bg'),
-    h('Font'), $('font'), el('label', { textContent: 'Or upload your own font file (.ttf / .otf)' }), $('fontFile'),
+    h('Picture (tap one)'), scenes, gallery, clip, $('bg'),
+    h('Font (tap one)'), fonts, el('label', { textContent: 'Optional: your own font file (.ttf / .otf)' }), $('fontFile'),
     h('Lyrics'), $('text'), keyBox, go, $('alignStatus'), $('status'), $('dl'));
   store.append(...old);
   $('au').hidden = true;
@@ -617,6 +658,30 @@ preview();
   $('res').value = '720'; $('template').value = 'sky'; $('anim').value = 'slam';
   if ($('font').value) document.fonts.load('40px ' + $('font').value).catch(() => {});
   keyBox.hidden = !!$('key').value;
+  // picture choices with small previews
+  const keep = lines; lines = [];
+  const mini = el('canvas', { width: 240, height: 135 });
+  [['sky', 'Soft sky'], ['crimson', 'Dark anime'], ['stars', 'Starry'], ['hills', 'Sunset'], ['ocean', 'Ocean'], ['sakura', 'Sakura']].forEach(([id, name]) => {
+    $('template').value = id; draw(3.5);
+    mini.getContext('2d').drawImage(cv, 0, 0, 240, 135);
+    const b = el('button', {});
+    b.append(el('img', { src: mini.toDataURL(), alt: name }), name);
+    b.onclick = () => { $('template').value = id; bg = null; slides = []; $('bg').value = ''; mark(scenes, b); gallery.textContent = '🖼 Add from gallery (optional)'; save(); };
+    scenes.append(b);
+  });
+  lines = keep; $('template').value = 'sky'; mark(scenes, scenes.firstChild);
+  $('bg').addEventListener('change', () => {
+    const n = $('bg').files.length;
+    if (n) { mark(scenes, null); gallery.textContent = '🖼 ' + n + ' file(s) chosen. Tap to change pictures'; }
+  });
+  [...$('font').options].filter(o => o.value.startsWith("'")).forEach(o => {
+    const b = el('button', { textContent: o.text });
+    b.style.fontFamily = o.value; b.style.fontSize = '16px'; b.style.padding = '10px 2px';
+    b.onclick = () => { $('font').value = o.value; $('fontFile').value = ''; $('font').onchange(); mark(fonts, b); save(); };
+    if ($('font').value === o.value) b.className = 'on';
+    fonts.append(b);
+  });
+  if (!fonts.querySelector('.on')) fonts.firstChild.click();
   go.onclick = async () => {
     if (!$('song').files[0]) return alert('Choose a song first.');
     if ($('text').value.split('\n').filter(r => r.trim()).length < 3) return alert('Paste the full lyrics, one line per row.');
