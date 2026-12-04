@@ -7,6 +7,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <meta name="theme-color" content="#101018">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Patrick+Hand+SC&family=Bebas+Neue&family=Anton&family=Poppins&family=Pacifico&family=Caveat&family=Permanent+Marker&family=Cinzel&family=Lobster&family=Creepster&display=swap">
 <style>
 *{box-sizing:border-box}
 body{margin:0;padding:12px;background:#101018;color:#eee;font:15px system-ui,sans-serif}
@@ -66,19 +67,19 @@ summary{padding:14px 4px;color:#aaa}
 
 <section><h2>4. Look</h2>
   <label>Template</label>
-  <select id="template"><option value="crimson">Crimson night (dark anime)</option><option value="neon">Neon night</option><option value="clean">Clean minimal</option><option value="sunset">Sunset karaoke</option></select>
+  <select id="template"><option value="sky">Soft sky</option><option value="crimson">Crimson night (dark anime)</option><option value="neon">Neon night</option><option value="clean">Clean minimal</option><option value="sunset">Sunset karaoke</option></select>
   <div class="row">
     <div><label>Text colour</label><input type="color" id="color" value="#ffffff"></div>
     <div><label>Accent</label><input type="color" id="accent" value="#ff4ad8"></div>
   </div>
   <label>Font</label>
-  <select id="font"><option>sans-serif</option><option>serif</option><option>monospace</option><option>cursive</option></select>
+  <select id="font"><option value="'Patrick Hand SC'">Handwritten</option><option value="'Bebas Neue'">Bebas Neue</option><option value="'Anton'">Anton</option><option value="'Poppins'">Poppins</option><option value="'Pacifico'">Pacifico</option><option value="'Caveat'">Caveat</option><option value="'Permanent Marker'">Permanent Marker</option><option value="'Cinzel'">Cinzel</option><option value="'Lobster'">Lobster</option><option value="'Creepster'">Creepster</option><option>sans-serif</option><option>serif</option><option>monospace</option><option>cursive</option></select>
   <label>Or upload a font (.ttf / .otf)</label><input type="file" id="fontFile" accept=".ttf,.otf">
   <label>Animation</label>
   <select id="anim"><option value="slam">Slam in</option><option value="slide">Slide up</option><option value="fade">Fade</option><option value="zoom">Zoom</option></select>
   <label>Text size</label><input type="range" id="size" min="4" max="14" value="8">
   <label>Vertical position</label><input type="range" id="pos" min="15" max="85" value="50">
-  <label>Background image or video</label><input type="file" id="bg" accept="image/*,video/*">
+  <label>Background image or video</label><input type="file" id="bg" accept="image/*,video/*" multiple>
   <label>Background darkness</label><input type="range" id="dim" min="0" max="80" value="35">
 </section>
 
@@ -95,7 +96,7 @@ summary{padding:14px 4px;color:#aaa}
 const $ = id => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d'), au = $('au');
 let lines = [], next = 0, syncing = false, songFile = null;
-let bg = null, customFont = null, exporting = false, cancelled = false;
+let slides = [], bg = null, customFont = null, exporting = false, cancelled = false;
 const say = m => $('status').textContent = m;
 
 // ---------- Save lyrics and settings on this phone ----------
@@ -133,21 +134,24 @@ $('fontFile').onchange = async e => {
     customFont = 'myfont';
   } catch (err) { alert('That font could not be loaded.'); }
 };
-$('font').onchange = () => customFont = null;
-$('bg').onchange = e => {
-  const f = e.target.files[0];
-  if (!f) return;
-  const url = URL.createObjectURL(f);
-  if (f.type.startsWith('video')) {
+$('font').onchange = () => { customFont = null; document.fonts.load('40px ' + $('font').value).catch(() => {}); };
+$('bg').onchange = async e => {
+  const files = [...e.target.files];
+  bg = null; slides = [];
+  const video = files.find(f => f.type.startsWith('video'));
+  if (video) {
     const v = document.createElement('video');
     v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto';
-    v.src = url;
+    v.src = URL.createObjectURL(video);
     v.onloadeddata = () => bg = v;
-  } else {
-    const img = new Image();
-    img.onload = () => bg = img;
-    img.src = url;
+    return;
   }
+  for (const f of files) {
+    const img = new Image();
+    img.src = URL.createObjectURL(f);
+    try { await img.decode(); slides.push(img); } catch (err) { alert('Could not open ' + f.name); }
+  }
+  bg = slides[0] || null;
 };
 
 // ---------- Lyrics and timing ----------
@@ -252,14 +256,14 @@ const norm = w => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 function alignLines(rows, heard, duration) {
   const mine = [];
   rows.forEach((r, line) => r.split(/\s+/).forEach(w => { if (norm(w)) mine.push({ w: norm(w), line }); }));
-  const ai = heard.map(h => ({ w: norm(h.word), t: h.start }));
+  const ai = heard.map(h => ({ w: norm(h.word), t: h.end - h.start > 1.2 ? h.end - 0.6 : h.start, e: h.end }));
   const n = mine.length, m = ai.length;
   const L = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
     L[i][j] = mine[i].w === ai[j].w ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
-  const at = new Array(n).fill(null);
+  const at = new Array(n).fill(null), ends = new Array(n).fill(null);
   for (let i = 0, j = 0; i < n && j < m;) {
-    if (mine[i].w === ai[j].w) at[i++] = ai[j++].t;
+    if (mine[i].w === ai[j].w) { ends[i] = ai[j].e; at[i++] = ai[j++].t; }
     else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
   }
   const matched = at.filter(t => t != null).length;
@@ -273,8 +277,10 @@ function alignLines(rows, heard, duration) {
   let first = 0;
   const out = rows.map((text, line) => {
     const t = timeAt(first);
-    first += mine.filter(x => x.line === line).length;
-    return { t, text };
+    const count = mine.filter(x => x.line === line).length;
+    const last = count ? ends[first + count - 1] : null;
+    first += count;
+    return { t, text, end: last ? last + 1.2 : undefined };
   });
   return { lines: out, score: n ? matched / n : 0 };
 }
@@ -313,6 +319,7 @@ $('align').onclick = async () => {
 
 // ---------- Drawing (used by both preview and export) ----------
 const THEMES = {
+  sky: { top: '#2b1b6b', bottom: '#d9728f', soft: true },
   crimson: { top: '#050308', bottom: '#2a040c', glow: true, upcoming: true, dark: true },
   neon:   { top: '#12002b', bottom: '#00152e', glow: true,  upcoming: true },
   clean:  { top: '#17171c', bottom: '#17171c', glow: false, upcoming: false },
@@ -384,19 +391,52 @@ function draw(time) {
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
 
   if (bg) {
-    const bw = bg.videoWidth || bg.naturalWidth, bh = bg.videoHeight || bg.naturalHeight;
-    const s = Math.max(W / bw, H / bh) * (1.04 + 0.03 * Math.sin(time / 8)); // slow zoom
-    ctx.drawImage(bg, (W - bw * s) / 2, (H - bh * s) / 2, bw * s, bh * s);
+    const paint = (m, alpha) => {
+      const bw = m.videoWidth || m.naturalWidth, bh = m.videoHeight || m.naturalHeight;
+      const s = Math.max(W / bw, H / bh) * (1.04 + 0.03 * Math.sin(time / 8)); // slow zoom
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(m, (W - bw * s) / 2, (H - bh * s) / 2, bw * s, bh * s);
+      ctx.globalAlpha = 1;
+    };
+    if (slides.length > 1) { // a new picture every 10 seconds, with a 1 second blend
+      const k = Math.floor(time / 10), age = time - k * 10;
+      if (k && age < 1) paint(slides[(k - 1) % slides.length], 1);
+      paint(slides[k % slides.length], k ? Math.min(1, age) : 1);
+    } else paint(bg, 1);
     ctx.fillStyle = `rgba(0,0,0,${$('dim').value / 100})`;
     ctx.fillRect(0, 0, W, H);
   }
 
   if (th.dark) scenery(time, W, H);
+  if (th.soft && !bg) { // drifting soft clouds
+    for (let i = 0; i < 26; i++) {
+      const r = H * (0.15 + rnd(i) * 0.3);
+      const x = (rnd(i + 20) * (W + 2 * r) + time * (4 + rnd(i + 40) * 8)) % (W + 2 * r) - r;
+      const y = H * (0.25 + rnd(i + 60) * 0.85);
+      const c = i % 3 ? '255,120,160' : '90,70,200';
+      const g2 = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g2.addColorStop(0, `rgba(${c},.28)`); g2.addColorStop(1, `rgba(${c},0)`);
+      ctx.fillStyle = g2; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    }
+  }
 
   const timed = lines.filter(l => l.t != null).sort((a, b) => a.t - b.t);
   let i = -1;
   while (i + 1 < timed.length && timed[i + 1].t <= time) i++;
-  if (i >= 0 && timed[i].text) {
+  if (th.soft && i >= 0 && timed[i].text) {
+    const line = timed[i], next = timed[i + 1] ? timed[i + 1].t : line.t + 6;
+    const stop = Math.min(next, line.end || next);
+    const alpha = Math.max(0, Math.min(1, (time - line.t) / 0.3, (stop - time) / 0.3));
+    const size = Math.min(W, H) * $('size').value / 100 * 1.05;
+    ctx.font = `${size}px ${customFont || $('font').value}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const text = line.text.toUpperCase();
+    const full = ctx.measureText(text).width;
+    const rows = wrap(text, full > W * 0.4 ? Math.min(W * 0.85, full * 0.6) : W * 0.85); // two even rows
+    ctx.globalAlpha = alpha; ctx.fillStyle = $('color').value;
+    ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = size * 0.12; ctx.shadowOffsetY = size * 0.06;
+    rows.forEach((r, k) => ctx.fillText(r, W / 2, H * $('pos').value / 100 + (k - (rows.length - 1) / 2) * size * 1.15));
+  } else if (i >= 0 && timed[i].text) {
     const line = timed[i];
     const end = timed[i + 1] ? timed[i + 1].t : line.t + 6;
     const p = Math.min(1, (time - line.t) / 0.35);
@@ -496,6 +536,7 @@ $('export').onclick = async () => {
     const audioCodec = await MB.getFirstEncodableAudioCodec(['aac', 'opus'], { bitrate: 192000 });
     if (!audioCodec) throw new Error('No audio encoder available in this browser.');
 
+    await document.fonts.load('40px ' + $('font').value).catch(() => {});
     say('Reading audio…');
     audioCtx = new AudioContext({ sampleRate: 48000 });
     const audio = await audioCtx.decodeAudioData(await songFile.arrayBuffer());
@@ -566,13 +607,15 @@ preview();
   $('text').placeholder = 'Paste the full lyrics here, one line per row.';
   $('text').value = '';
   main.append(h('Song'), $('song'),
-    h('Background picture or video (optional)'), $('bg'),
+    h('Style'), $('template'),
+    h('Pictures (pick several) or one video (optional)'), $('bg'),
     h('Font'), $('font'), el('label', { textContent: 'Or upload your own font file (.ttf / .otf)' }), $('fontFile'),
     h('Lyrics'), $('text'), keyBox, go, $('alignStatus'), $('status'), $('dl'));
   store.append(...old);
   $('au').hidden = true;
   document.querySelector('.top').after(main, store);
-  $('res').value = '720'; $('template').value = 'crimson'; $('anim').value = 'slam';
+  $('res').value = '720'; $('template').value = 'sky'; $('anim').value = 'slam';
+  if ($('font').value) document.fonts.load('40px ' + $('font').value).catch(() => {});
   keyBox.hidden = !!$('key').value;
   go.onclick = async () => {
     if (!$('song').files[0]) return alert('Choose a song first.');
