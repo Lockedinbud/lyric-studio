@@ -28,6 +28,9 @@ audio{width:100%;margin-top:6px}
 #tap{font-size:20px;padding:22px;background:#ff4a8d}
 #status{white-space:pre-wrap;margin-top:8px}
 summary{padding:14px 4px;color:#aaa}
+details.opt{background:#14141f;border-radius:10px;padding:0 10px 10px;margin:14px 0}
+details.opt summary{color:#b9a7ff;font-weight:600}
+input[type=range]{padding:0}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.grid button{margin:0;padding:4px;background:#262636;border:2px solid transparent;font-weight:400;font-size:12px}.grid img{width:100%;display:block;border-radius:5px}.grid .on{border-color:#ff4a8d}
 #go{font-size:20px;padding:20px;background:#d4163c}
 #dl{display:block;font-size:20px;padding:12px 0}
@@ -85,6 +88,8 @@ summary{padding:14px 4px;color:#aaa}
 </section>
 
 <section><h2>5. Export</h2>
+  <label>Shape</label>
+  <select id="fmt"><option value="16:9">Widescreen 16:9</option><option value="9:16">Vertical 9:16</option><option value="1:1">Square 1:1</option></select>
   <label>Resolution</label>
   <select id="res"><option value="720" selected>720p (test first)</option><option value="1080">1080p</option><option value="2160">4K</option></select>
   <button id="export">Export MP4</button>
@@ -101,7 +106,7 @@ let slides = [], bg = null, customFont = null, exporting = false, cancelled = fa
 const say = m => $('status').textContent = m;
 
 // ---------- Save lyrics and settings on this phone ----------
-const SETTINGS = ['text','template','color','accent','font','anim','size','pos','dim','res'];
+const SETTINGS = ['fmt','text','template','color','accent','font','anim','size','pos','dim','res'];
 function save() {
   try {
     const data = { lines };
@@ -124,7 +129,7 @@ document.addEventListener('change', save);
 // ---------- Files ----------
 $('song').onchange = e => {
   songFile = e.target.files[0];
-  if (songFile) au.src = URL.createObjectURL(songFile);
+  if (songFile) { au.src = URL.createObjectURL(songFile); analyse(songFile); }
 };
 $('fontFile').onchange = async e => {
   const f = e.target.files[0];
@@ -320,15 +325,15 @@ $('align').onclick = async () => {
 
 // ---------- Drawing (used by both preview and export) ----------
 const THEMES = {
-  stars:  { top: '#02030f', bottom: '#1b2350', soft: true, scene: 'stars' },
-  hills:  { top: '#35175c', bottom: '#ff9a5a', soft: true, scene: 'hills' },
-  ocean:  { top: '#041a33', bottom: '#0d5c7a', soft: true, scene: 'ocean' },
-  sakura: { top: '#2a1030', bottom: '#8a3a66', soft: true, scene: 'sakura' },
-  sky: { top: '#2b1b6b', bottom: '#d9728f', soft: true },
-  crimson: { top: '#050308', bottom: '#2a040c', glow: true, upcoming: true, dark: true },
-  neon:   { top: '#12002b', bottom: '#00152e', glow: true,  upcoming: true },
-  clean:  { top: '#17171c', bottom: '#17171c', glow: false, upcoming: false },
-  sunset: { top: '#3b1255', bottom: '#c2553b', glow: false, upcoming: true, karaoke: true }
+  sky:     { top: '#2b1b6b', bottom: '#d9728f', soft: true, emph: '#ffd6ec', tint: ['255,190,225', '170,150,255'] },
+  stars:   { top: '#02030f', bottom: '#1b2350', soft: true, scene: 'stars', emph: '#cfe3ff', tint: ['150,180,255', '255,255,255'] },
+  hills:   { top: '#35175c', bottom: '#ff9a5a', soft: true, scene: 'hills', emph: '#ffe2b0', tint: ['255,200,140', '255,150,200'] },
+  ocean:   { top: '#041a33', bottom: '#0d5c7a', soft: true, scene: 'ocean', emph: '#bff3ff', tint: ['140,230,255', '120,170,255'] },
+  sakura:  { top: '#2a1030', bottom: '#8a3a66', soft: true, scene: 'sakura', emph: '#ffd0e4', tint: ['255,170,205', '255,220,235'] },
+  crimson: { top: '#050308', bottom: '#2a040c', upcoming: true, dark: true, tint: ['255,60,70', '255,140,60'] },
+  neon:    { top: '#12002b', bottom: '#00152e', upcoming: true, tint: ['255,74,216', '80,160,255'] },
+  clean:   { top: '#17171c', bottom: '#17171c', tint: ['200,200,255', '255,255,255'] },
+  sunset:  { top: '#3b1255', bottom: '#c2553b', upcoming: true, tint: ['255,170,90', '255,90,140'] }
 };
 function wrap(text, maxW) {
   const rows = []; let row = '';
@@ -417,110 +422,269 @@ function builtIn(kind, time, W, H) {
     ctx.ellipse(x, y, 1.4 * u, 0.7 * u, time + i, 0, 7); ctx.fill();
   }
 }
-function draw(time) {
-  const W = cv.width, H = cv.height, th = THEMES[$('template').value];
+// ---------- Beat analysis (so effects can move with the music) ----------
+let envE = [], envK = [], nudge = 0, exportDur = 0, tanim = 'pop', filt = 'cine';
+const fx = { parts: true, glow: true, grain: true, leaks: true, pulse: true, vig: true, title: true, bars: false, bar: false };
+function saveFx() { try { localStorage.setItem('lyricStudioFx', JSON.stringify({ fx, tanim, filt, nudge })); } catch (e) {} }
+function setPreviewSize() { const f = $('fmt').value; cv.width = f === '16:9' ? 1280 : 720; cv.height = f === '9:16' ? 1280 : 720; }
+async function analyse(file) {
+  envE = []; envK = [];
+  try {
+    const ac = new AudioContext({ sampleRate: 8000 });
+    const buf = await ac.decodeAudioData(await file.arrayBuffer());
+    ac.close();
+    const d = buf.getChannelData(0), hop = Math.floor(8000 / 30), n = Math.floor(d.length / hop);
+    const raw = new Float32Array(n); let mx = 0;
+    for (let i = 0; i < n; i++) {
+      let s = 0; for (let j = i * hop; j < (i + 1) * hop; j++) s += d[j] * d[j];
+      raw[i] = Math.sqrt(s / hop); mx = Math.max(mx, raw[i]);
+    }
+    const e = new Float32Array(n), k = new Float32Array(n);
+    let slow = 0, sm = 0;
+    for (let i = 0; i < n; i++) {
+      const v = raw[i] / (mx || 1);
+      sm = sm * 0.7 + v * 0.3; e[i] = sm;
+      slow = slow * 0.95 + v * 0.05;
+      k[i] = Math.max(Math.min(1, Math.max(0, v - slow * 1.25) * 4), (i ? k[i - 1] : 0) * 0.86);
+    }
+    envE = e; envK = k;
+  } catch (err) {}
+}
+const at30 = (arr, t) => arr.length ? arr[Math.min(arr.length - 1, Math.max(0, Math.floor(t * 30)))] : 0;
+const energyAt = t => at30(envE, t), kickAt = t => at30(envK, t);
+
+// ---------- Easing and film textures ----------
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const easeOut = x => 1 - Math.pow(1 - x, 3);
+const easeBack = x => { x -= 1; return 1 + 2.9 * x * x * x + 1.9 * x * x; };
+const easeBounce = x => { const n = 7.5625, d = 2.75; if (x < 1 / d) return n * x * x; if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75; if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375; return n * (x -= 2.625 / d) * x + 0.984375; };
+const noise = document.createElement('canvas'); noise.width = noise.height = 160;
+(() => { const c = noise.getContext('2d'), d = c.createImageData(160, 160);
+  for (let i = 0; i < 160 * 160; i++) { const v = Math.random() * 255; d.data[i * 4] = d.data[i * 4 + 1] = d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
+  c.putImageData(d, 0, 0); })();
+
+function bokeh(time, W, H, e, k, tint) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 22; i++) {
+    const r = H * (0.04 + rnd(i) * 0.09), span = W + 2 * r;
+    const x = (rnd(i + 3) * span + time * (3 + rnd(i + 7) * 6) * H / 250) % span - r;
+    const y = H * rnd(i + 11) + Math.sin(time * 0.4 + i) * H * 0.03;
+    const a = (0.05 + 0.1 * rnd(i + 19)) * (0.7 + 1.2 * e + 0.8 * k), c = tint[i % tint.length];
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${c},${a})`); g.addColorStop(1, `rgba(${c},0)`);
+    ctx.fillStyle = g; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  ctx.restore();
+}
+function leak(time, W, H, k) {
+  const a = 0.1 + 0.16 * k + 0.05 * Math.sin(time * 0.5), x = W * (0.5 + 0.5 * Math.sin(time * 0.13));
+  const g = ctx.createLinearGradient(x - W * 0.3, 0, x + W * 0.3, H);
+  g.addColorStop(0, 'rgba(255,120,60,0)'); g.addColorStop(0.45, `rgba(255,130,70,${a})`);
+  g.addColorStop(0.6, `rgba(255,60,130,${a * 0.6})`); g.addColorStop(1, 'rgba(255,60,130,0)');
+  ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore();
+}
+function grade(W, H) {
+  if (filt === 'none') return;
   ctx.save();
+  if (filt === 'bw') { ctx.globalCompositeOperation = 'saturation'; ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, W, H); }
+  else {
+    ctx.globalCompositeOperation = 'soft-light';
+    if (filt === 'cine') {
+      const g = ctx.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, 'rgba(20,90,140,.45)'); g.addColorStop(1, 'rgba(255,140,60,.4)'); ctx.fillStyle = g;
+    } else ctx.fillStyle = filt === 'warm' ? 'rgba(255,150,70,.45)' : filt === 'cool' ? 'rgba(70,140,255,.45)' : 'rgba(255,120,200,.4)';
+    ctx.fillRect(0, 0, W, H);
+    if (filt === 'dream') { ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = 'rgba(255,255,255,.06)'; ctx.fillRect(0, 0, W, H); }
+  }
+  ctx.restore();
+}
+function grain(time, W, H) {
+  const f = Math.floor(time * 24), s = H / 720, ox = rnd(f) * 160, oy = rnd(f + 99) * 160;
+  ctx.save(); ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.16;
+  ctx.scale(s, s); ctx.translate(-ox, -oy);
+  ctx.fillStyle = ctx.createPattern(noise, 'repeat'); ctx.fillRect(ox, oy, W / s, H / s);
+  ctx.restore();
+}
+function vignette(W, H) {
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.hypot(W, H) / 2);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.55)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------- Words that move ----------
+function layoutRows(text, maxW, extra) {
+  const words = text.split(/\s+/).filter(Boolean), sp = ctx.measureText(' ').width + extra;
+  let emph = -1, best = 4;
+  words.forEach((w, j) => { const len = w.replace(/[^\p{L}]/gu, '').length; if (len > best) { best = len; emph = j; } });
+  const ww = words.map((w, j) => ctx.measureText(w).width * (j === emph ? 1.1 : 1));
+  const fit = lim => {
+    const rows = [[]]; let cur = 0;
+    words.forEach((w, i) => {
+      const row = rows[rows.length - 1], add = (row.length ? sp : 0) + ww[i];
+      if (row.length && cur + add > lim) { rows.push([i]); cur = ww[i]; } else { row.push(i); cur += add; }
+    });
+    return rows;
+  };
+  let rows = fit(maxW);
+  if (rows.length > 1) { // make the rows even instead of one long, one short
+    let lo = Math.max(...ww), hi = maxW;
+    for (let s = 0; s < 10; s++) { const mid = (lo + hi) / 2; if (fit(mid).length <= rows.length) hi = mid; else lo = mid; }
+    rows = fit(hi);
+  }
+  return { words, ww, sp, rows, emph };
+}
+function drawLyrics(timed, i, tl, W, H, th, k) {
+  const line = timed[i], nextT = timed[i + 1] ? timed[i + 1].t : line.t + 6;
+  const stop = Math.min(nextT, line.end || nextT), age = tl - line.t;
+  const exitP = clamp01((tl - (stop - 0.35)) / 0.35);
+  if (exitP >= 1 || !line.text) return;
+  const fam = customFont || $('font').value, wt = th.soft ? '' : 'bold ';
+  const text = th.soft ? line.text.toUpperCase() : line.text;
+  let size = Math.min(W, H) * $('size').value / 100 * (th.soft ? 1.05 : 1), L;
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  for (let t = 0; t < 5; t++) {
+    ctx.font = `${wt}${size}px ${fam}`;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = size * 0.03 + 'px';
+    L = layoutRows(text, W * 0.82, size * 0.1);
+    if (L.rows.length <= 3) break;
+    size *= 0.85;
+  }
+  const n = L.words.length, lh = size * 1.2, cy = H * $('pos').value / 100, dur = Math.max(0.6, stop - line.t);
+  const span = Math.min(dur * 0.5, tanim === 'type' ? 0.14 * n : 0.08 * n + 0.1), stag = n > 1 ? span / (n - 1) : 0;
+  const sungSpan = Math.min(dur * 0.8, 0.45 * n + 0.6);
+  const emph = L.emph;
+  const glow = fx.glow ? 0.3 + 0.7 * k : 0, accent = $('accent').value, base = $('color').value, ecol = th.emph || accent;
+  const ex = easeOut(exitP);
+  ctx.save();
+  ctx.translate(W / 2, cy);
+  if (fx.pulse) { const pl = 1 + k * 0.03; ctx.scale(pl, pl); }
+  if (tanim === 'slam') {
+    const p = clamp01(age / 0.35), z = 1 + (1 - easeOut(p)) * 0.9, sh = (1 - p) * size * 0.12;
+    ctx.translate(Math.sin(tl * 90) * sh, Math.cos(tl * 70) * sh); ctx.scale(z, z);
+  }
+  L.rows.forEach((row, r) => {
+    const rw = row.reduce((s, j) => s + L.ww[j], 0) + L.sp * (row.length - 1), y = (r - (L.rows.length - 1) / 2) * lh;
+    let x = -rw / 2;
+    row.forEach(j => {
+      const w = L.ww[j], q = age - j * stag; let s = 1, a = 1, dy = 0, bl = 0;
+      if (tanim === 'type') { const p = clamp01(q / 0.12); a = p; s = 0.9 + 0.1 * easeOut(p); }
+      else if (tanim === 'slam') a = clamp01(age / 0.08);
+      else if (tanim === 'bounce') { const p = clamp01(q / 0.7); a = clamp01(p * 5); dy = -(1 - easeBounce(p)) * size * 1.2; }
+      else if (tanim === 'blur') { const p = easeOut(clamp01(q / 0.6)); a = clamp01(p * 1.5); s = 1 + (1 - p) * 0.22; bl = (1 - p) * 16; }
+      else if (tanim === 'slide') { const p = clamp01(q / 0.5); a = clamp01(p * 2); dy = (1 - easeOut(p)) * size * 0.7; bl = (1 - p) * 6; }
+      else { const p = clamp01(q / 0.45); s = 0.55 + 0.45 * easeBack(p); a = clamp01(p * 2.5); dy = (1 - easeOut(p)) * size * 0.35; bl = (1 - p) * 10; }
+      a *= 1 - ex; dy -= ex * size * 0.25; bl += ex * 8; s *= 1 + ex * 0.05;
+      if (a > 0.01) {
+        const sf = clamp01((tl - (line.t + 0.1 + (j / n) * sungSpan)) / 0.18), e = j === emph;
+        ctx.save();
+        ctx.translate(x + w / 2, y + dy);
+        const sc = s * (e ? 1.1 : 1) * (1 + 0.16 * sf * (1 - sf)); ctx.scale(sc, sc);
+        ctx.globalAlpha = a * (0.6 + 0.4 * sf);
+        if (bl > 0.4 && 'filter' in ctx) ctx.filter = `blur(${bl * H / 720}px)`;
+        ctx.fillStyle = base; ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = size * 0.14; ctx.shadowOffsetY = size * 0.05;
+        ctx.fillText(L.words[j], 0, 0);
+        ctx.shadowOffsetY = 0;
+        if (glow) { ctx.shadowColor = e ? ecol : accent; ctx.shadowBlur = size * (0.25 + glow * 0.5 * (e ? 1.4 : 0.8)); }
+        else ctx.shadowColor = 'transparent';
+        ctx.fillStyle = e ? ecol : base; ctx.fillText(L.words[j], 0, 0);
+        ctx.restore();
+      }
+      x += w + L.sp;
+    });
+  });
+  ctx.restore();
+  if (th.upcoming && timed[i + 1]) {
+    ctx.save(); ctx.globalAlpha = 0.35 * (1 - ex); ctx.fillStyle = base;
+    ctx.font = `${size * 0.5}px ${fam}`;
+    ctx.fillText(timed[i + 1].text, W / 2, cy + L.rows.length * lh / 2 + size * 0.9, W * 0.85);
+    ctx.restore();
+  }
+}
+function titleCard(time, first, W, H) {
+  if (!fx.title || !first || first < 3.5 || time > first - 0.15) return;
+  const a = clamp01(time / 1.2) * clamp01((first - 0.2 - time) / 0.6);
+  const name = ((songFile && songFile.name) || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().toUpperCase();
+  if (!name || a <= 0) return;
+  const size = Math.min(W, H) * 0.06;
+  ctx.save(); ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `${size}px ${customFont || $('font').value}`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = size * 0.18 + 'px';
+  ctx.fillStyle = $('color').value; ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = size * 0.2;
+  ctx.fillText(name, W / 2, H * 0.47, W * 0.85);
+  ctx.fillStyle = $('accent').value; ctx.fillRect(W / 2 - W * 0.06 * easeOut(clamp01(time / 1.5)), H * 0.47 + size * 0.9, W * 0.12 * easeOut(clamp01(time / 1.5)), Math.max(2, H * 0.004));
+  ctx.restore();
+}
+
+function draw(time) {
+  const W = cv.width, H = cv.height, th = THEMES[$('template').value] || THEMES.sky;
+  const tl = time - nudge, k = kickAt(time), e = energyAt(time);
+  const timed = lines.filter(l => l.t != null).sort((a, b) => a.t - b.t);
+  ctx.save();
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
   const g = ctx.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, th.top); g.addColorStop(1, th.bottom);
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
 
+  // everything behind the words gets a slow camera move that punches on the beat
+  ctx.save();
+  const zoom = 1.02 + 0.012 * Math.sin(time / 5) + (fx.pulse ? k * 0.018 : 0);
+  ctx.translate(W / 2, H / 2); ctx.scale(zoom, zoom); ctx.translate(-W / 2, -H / 2);
   if (bg) {
-    const paint = (m, alpha) => {
+    const paint = (m, alpha, dx, dy, z) => {
       const bw = m.videoWidth || m.naturalWidth, bh = m.videoHeight || m.naturalHeight;
-      const s = Math.max(W / bw, H / bh) * (1.04 + 0.03 * Math.sin(time / 8)); // slow zoom
-      ctx.globalAlpha = alpha;
-      ctx.drawImage(m, (W - bw * s) / 2, (H - bh * s) / 2, bw * s, bh * s);
-      ctx.globalAlpha = 1;
+      const s = Math.max(W / bw, H / bh) * (1.08 + z);
+      ctx.globalAlpha = alpha; ctx.drawImage(m, (W - bw * s) / 2 + dx, (H - bh * s) / 2 + dy, bw * s, bh * s); ctx.globalAlpha = 1;
     };
-    if (slides.length > 1) { // a new picture every 10 seconds, with a 1 second blend
-      const k = Math.floor(time / 10), age = time - k * 10;
-      if (k && age < 1) paint(slides[(k - 1) % slides.length], 1);
-      paint(slides[k % slides.length], k ? Math.min(1, age) : 1);
-    } else paint(bg, 1);
-    ctx.fillStyle = `rgba(0,0,0,${$('dim').value / 100})`;
-    ctx.fillRect(0, 0, W, H);
+    const drift = (t, n) => [Math.sin(t / 7 + n) * W * 0.015, Math.cos(t / 9 + n) * H * 0.01, 0.05 * Math.min(1, t / 12)];
+    let flash = 0;
+    if (slides.length > 1) { // a new picture at a lyric line about every 9 seconds
+      const cuts = [0];
+      for (const l of timed) if (l.t - cuts[cuts.length - 1] >= 9) cuts.push(l.t);
+      let c = 0; while (c + 1 < cuts.length && cuts[c + 1] <= time) c++;
+      const age = time - cuts[c], cur = slides[c % slides.length], [dx, dy, z] = drift(age, c);
+      if (c > 0 && age < 0.9) {
+        const p = easeOut(age / 0.9), prev = slides[(c - 1) % slides.length], kind = c % 3;
+        const [px, py, pz] = drift(time - cuts[c - 1], c - 1);
+        if (kind === 0) { paint(prev, 1, px, py, pz); paint(cur, p, dx, dy, z + (1 - p) * 0.12); }
+        else if (kind === 1) { paint(prev, 1, px - p * W, py, pz); paint(cur, 1, dx + (1 - p) * W, dy, z); }
+        else { if (age < 0.12) paint(prev, 1, px, py, pz); else paint(cur, 1, dx, dy, z + (1 - p) * 0.1); flash = (1 - age / 0.5) * 0.5; }
+      } else paint(cur, 1, dx, dy, z);
+    } else {
+      const [dx, dy] = drift(time, 0); paint(bg, 1, dx, dy, 0.04 + 0.03 * Math.sin(time / 10));
+    }
+    ctx.fillStyle = `rgba(0,0,0,${$('dim').value / 100})`; ctx.fillRect(0, 0, W, H);
+    if (flash > 0) { ctx.fillStyle = `rgba(255,255,255,${flash})`; ctx.fillRect(0, 0, W, H); }
   }
-
   if (th.dark) scenery(time, W, H);
   if (th.scene && !bg) builtIn(th.scene, time, W, H);
   if (th.soft && !th.scene && !bg) { // drifting soft clouds
     for (let i = 0; i < 26; i++) {
       const r = H * (0.15 + rnd(i) * 0.3);
       const x = (rnd(i + 20) * (W + 2 * r) + time * (4 + rnd(i + 40) * 8)) % (W + 2 * r) - r;
-      const y = H * (0.25 + rnd(i + 60) * 0.85);
-      const c = i % 3 ? '255,120,160' : '90,70,200';
+      const y = H * (0.25 + rnd(i + 60) * 0.85), c = i % 3 ? '255,120,160' : '90,70,200';
       const g2 = ctx.createRadialGradient(x, y, 0, x, y, r);
       g2.addColorStop(0, `rgba(${c},.28)`); g2.addColorStop(1, `rgba(${c},0)`);
       ctx.fillStyle = g2; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
     }
   }
+  ctx.restore();
 
-  const timed = lines.filter(l => l.t != null).sort((a, b) => a.t - b.t);
+  grade(W, H);
+  if (fx.parts) bokeh(time, W, H, e, k, th.tint || ['255,200,230', '180,160,255']);
+  if (fx.leaks) leak(time, W, H, k);
+  if (fx.vig) vignette(W, H);
+  if (fx.grain) grain(time, W, H);
+
   let i = -1;
-  while (i + 1 < timed.length && timed[i + 1].t <= time) i++;
-  if (th.soft && i >= 0 && timed[i].text) {
-    const line = timed[i], next = timed[i + 1] ? timed[i + 1].t : line.t + 6;
-    const stop = Math.min(next, line.end || next);
-    const alpha = Math.max(0, Math.min(1, (time - line.t) / 0.3, (stop - time) / 0.3));
-    const size = Math.min(W, H) * $('size').value / 100 * 1.05;
-    ctx.font = `${size}px ${customFont || $('font').value}`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const text = line.text.toUpperCase();
-    const full = ctx.measureText(text).width;
-    const rows = wrap(text, full > W * 0.4 ? Math.min(W * 0.85, full * 0.6) : W * 0.85); // two even rows
-    ctx.globalAlpha = alpha; ctx.fillStyle = $('color').value;
-    ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = size * 0.12; ctx.shadowOffsetY = size * 0.06;
-    rows.forEach((r, k) => ctx.fillText(r, W / 2, H * $('pos').value / 100 + (k - (rows.length - 1) / 2) * size * 1.15));
-  } else if (i >= 0 && timed[i].text) {
-    const line = timed[i];
-    const end = timed[i + 1] ? timed[i + 1].t : line.t + 6;
-    const p = Math.min(1, (time - line.t) / 0.35);
-    const ease = 1 - Math.pow(1 - p, 3);
-    const size = Math.min(W, H) * $('size').value / 100;
-    const font = `bold ${size}px ${customFont || $('font').value}`;
-    ctx.font = font; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    const rows = wrap(line.text, W * 0.85);
-    const lh = size * 1.25, cy = H * $('pos').value / 100;
-    const anim = $('anim').value;
-
-    if (th.dark) speedLines(time - line.t, W, H);
-    ctx.save();
-    ctx.globalAlpha = ease;
-    ctx.translate(W / 2, cy + (anim === 'slide' ? (1 - ease) * size : 0));
-    if (anim === 'zoom') ctx.scale(0.7 + 0.3 * ease, 0.7 + 0.3 * ease);
-    if (anim === 'slam') {
-      const z = 1 + (1 - ease) * 0.9, shake = (1 - p) * size * 0.12;
-      ctx.translate(Math.sin(time * 90) * shake, Math.cos(time * 70) * shake);
-      ctx.scale(z, z);
-    }
-    if (th.glow) { ctx.shadowColor = $('accent').value; ctx.shadowBlur = size * 0.4; }
-    else { ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = size * 0.15; }
-
-    const total = rows.reduce((n, r) => n + r.length, 0);
-    let filled = total * Math.min(1, (time - line.t) / Math.max(0.5, (end - line.t) * 0.9));
-    rows.forEach((r, k) => {
-      const w = ctx.measureText(r).width;
-      const x = -w / 2, y = (k - (rows.length - 1) / 2) * lh;
-      ctx.fillStyle = $('color').value;
-      ctx.fillText(r, x, y);
-      if (th.karaoke && filled > 0) {
-        ctx.save(); ctx.beginPath();
-        ctx.rect(x, y - lh / 2, w * Math.min(1, filled / r.length), lh); ctx.clip();
-        ctx.fillStyle = $('accent').value;
-        ctx.fillText(r, x, y);
-        ctx.restore();
-      }
-      filled -= r.length;
-    });
-    ctx.restore();
-
-    if (th.upcoming && timed[i + 1]) {
-      ctx.globalAlpha = 0.4; ctx.fillStyle = $('color').value;
-      ctx.textAlign = 'center';
-      ctx.font = `${size * 0.55}px ${customFont || $('font').value}`;
-      ctx.fillText(timed[i + 1].text, W / 2, cy + rows.length * lh / 2 + size * 0.8, W * 0.85);
-    }
+  while (i + 1 < timed.length && timed[i + 1].t <= tl) i++;
+  if (i >= 0) {
+    if (th.dark && tanim === 'slam') speedLines(tl - timed[i].t, W, H);
+    drawLyrics(timed, i, tl, W, H, th, k);
   }
+  if (timed.length) titleCard(time, timed[0].t + nudge, W, H);
+  if (fx.bars) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H * 0.085); ctx.fillRect(0, H * 0.915, W, H * 0.085); }
+  const total = exporting ? exportDur : au.duration;
+  if (fx.bar && total) { ctx.fillStyle = $('accent').value; ctx.globalAlpha = 0.8; ctx.fillRect(0, H - Math.max(3, H * 0.006), W * clamp01(time / total), Math.max(3, H * 0.006)); }
   ctx.restore();
 }
 function preview() {
@@ -564,10 +728,11 @@ $('export').onclick = async () => {
     say('Loading encoder…');
     const MB = await import('https://cdn.jsdelivr.net/npm/mediabunny@1/+esm');
 
-    const H = +$('res').value, W = H * 16 / 9, fps = 30;
-    const bitrate = { 720: 5e6, 1080: 8e6, 2160: 35e6 }[H];
+    const R = +$('res').value, fmt = $('fmt').value, fps = 30, even = v => Math.round(v / 2) * 2;
+    const W = fmt === '16:9' ? even(R * 16 / 9) : R, H = fmt === '9:16' ? even(R * 16 / 9) : R;
+    const bitrate = { 720: 5e6, 1080: 8e6, 2160: 35e6 }[R];
     if (!await MB.canEncodeVideo('avc', { width: W, height: H, bitrate }))
-      throw new Error('This phone cannot encode ' + H + 'p. Choose a lower resolution.');
+      throw new Error('This phone cannot encode ' + R + 'p. Choose a lower quality.');
     const audioCodec = await MB.getFirstEncodableAudioCodec(['aac', 'opus'], { bitrate: 192000 });
     if (!audioCodec) throw new Error('No audio encoder available in this browser.');
 
@@ -575,6 +740,7 @@ $('export').onclick = async () => {
     say('Reading audio…');
     audioCtx = new AudioContext({ sampleRate: 48000 });
     const audio = await audioCtx.decodeAudioData(await songFile.arrayBuffer());
+    exportDur = audio.duration;
 
     cv.width = W; cv.height = H;
     output = new MB.Output({ format: new MB.Mp4OutputFormat(), target: new MB.BufferTarget() });
@@ -614,7 +780,7 @@ $('export').onclick = async () => {
     if (output) await output.cancel().catch(() => {});
     say('Export stopped: ' + err.message);
   } finally {
-    cv.width = 1280; cv.height = 720;
+    setPreviewSize();
     exporting = false;
     $('export').disabled = false; $('cancel').disabled = true;
     lock?.release(); audioCtx?.close();
@@ -622,6 +788,7 @@ $('export').onclick = async () => {
 };
 
 restore();
+setPreviewSize();
 try {
   if (!localStorage.getItem('lyricStudioV2')) {
     $('template').value = 'crimson'; $('anim').value = 'slam'; $('accent').value = '#ff1f3d';
@@ -648,14 +815,32 @@ preview();
   keyBox.append($('key').previousElementSibling, $('key'));
   $('text').placeholder = 'Paste the full lyrics here, one line per row.';
   $('text').value = '';
+  try { const s = JSON.parse(localStorage.getItem('lyricStudioFx')); if (s) { Object.assign(fx, s.fx); tanim = s.tanim || tanim; filt = s.filt || filt; nudge = +s.nudge || 0; } } catch (e) {}
+  const mkGrid = (items, isOn, tap) => {
+    const box = el('div', { className: 'grid' });
+    const refresh = () => [...box.children].forEach((b, n) => b.classList.toggle('on', isOn(items[n][0])));
+    items.forEach(([id, name]) => { const b = el('button', { textContent: name }); b.onclick = () => { tap(id); saveFx(); save(); refresh(); }; box.append(b); });
+    refresh(); return box;
+  };
+  const nudgeNote = el('span', { textContent: (nudge >= 0 ? '+' : '') + nudge.toFixed(2) + ' s' });
+  const nudgeBar = el('input', { type: 'range', min: -1.5, max: 1.5, step: 0.05, value: nudge });
+  nudgeBar.oninput = () => { nudge = +nudgeBar.value; nudgeNote.textContent = (nudge >= 0 ? '+' : '') + nudge.toFixed(2) + ' s'; saveFx(); };
+  const styleBox = el('details', { className: 'opt' });
+  styleBox.append(el('summary', { textContent: '🎨 Effects, filters and shape (optional)' }),
+    h('Text animation'), mkGrid([['pop', 'Pop'], ['slide', 'Slide up'], ['blur', 'Blur in'], ['type', 'Typewriter'], ['bounce', 'Bounce'], ['slam', 'Slam']], id => tanim === id, id => tanim = id),
+    h('Filter'), mkGrid([['cine', 'Cinematic'], ['warm', 'Warm'], ['cool', 'Cool'], ['bw', 'Black & white'], ['dream', 'Dreamy'], ['none', 'None']], id => filt === id, id => filt = id),
+    h('Effects (tap to switch on or off)'), mkGrid([['parts', 'Light particles'], ['glow', 'Text glow'], ['grain', 'Film grain'], ['leaks', 'Light leaks'], ['pulse', 'Beat pulse'], ['vig', 'Vignette'], ['title', 'Title card'], ['bars', 'Cinema bars'], ['bar', 'Progress bar']], id => fx[id], id => fx[id] = !fx[id]),
+    h('Video shape'), mkGrid([['16:9', 'Widescreen'], ['9:16', 'Vertical'], ['1:1', 'Square']], id => $('fmt').value === id, id => { $('fmt').value = id; setPreviewSize(); }),
+    h('Quality'), mkGrid([['720', '720p (safe)'], ['1080', '1080p (sharper)']], id => $('res').value === id, id => $('res').value = id),
+    h('Lyrics earlier / later'), nudgeBar, nudgeNote);
   main.append(h('Song'), $('song'),
     h('Picture (tap one)'), scenes, gallery, clip, $('bg'),
     h('Font (tap one)'), fonts, el('label', { textContent: 'Optional: your own font file (.ttf / .otf)' }), $('fontFile'),
-    h('Lyrics'), $('text'), keyBox, go, $('alignStatus'), $('status'), $('dl'));
+    h('Lyrics'), $('text'), styleBox, keyBox, go, $('alignStatus'), $('status'), $('dl'));
   store.append(...old);
   $('au').hidden = true;
   document.querySelector('.top').after(main, store);
-  $('res').value = '720'; $('template').value = 'sky'; $('anim').value = 'slam';
+  if ($('res').value !== '1080') $('res').value = '720'; $('template').value = 'sky'; $('anim').value = 'slam';
   if ($('font').value) document.fonts.load('40px ' + $('font').value).catch(() => {});
   keyBox.hidden = !!$('key').value;
   // picture choices with small previews
