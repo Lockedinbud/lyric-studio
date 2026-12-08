@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lyric Studio</title>
 <link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" href="icon-192.png">
 <meta name="theme-color" content="#101018">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Patrick+Hand+SC&family=Bebas+Neue&family=Anton&family=Poppins&family=Pacifico&family=Caveat&family=Permanent+Marker&family=Cinzel&family=Lobster&family=Creepster&display=swap">
@@ -883,6 +884,7 @@ $('export').onclick = async () => {
     exportStart = s0 / sr; exportEnd = s1 / sr;
     const frames = Math.ceil((exportEnd - exportStart) * fps);
     let sent = s0;
+    const began = Date.now();
     for (let f = 0; f < frames; f++) {
       if (cancelled) throw new Error('Cancelled.');
       const t = exportStart + f / fps;
@@ -896,7 +898,8 @@ $('export').onclick = async () => {
       draw(t);
       await video.add(f / fps, 1 / fps);
       if (f % 15 === 0) {
-        say(`Rendering ${Math.floor(f / frames * 100)}%  Keep this screen open.`);
+        const left = f ? (Date.now() - began) / f * (frames - f) / 1000 : 0;
+        say(`Rendering ${Math.floor(f / frames * 100)}%` + (f > 60 ? ` - about ${Math.max(1, Math.round(left / 60))} min left` : '') + '. Keep this screen open.');
         await new Promise(r => setTimeout(r));
       }
     }
@@ -988,10 +991,52 @@ preview();
     h('Adjust your pictures and videos'), ...slider('Brightness', 'b', 50, 150), ...slider('Contrast', 'c', 50, 150), ...slider('Colour', 's', 0, 200), ...slider('Blur', 'blur', 0, 20),
     h('Use only part of the song (seconds)'), num('Start (empty = beginning)', 'a'), num('End (empty = the end)', 'b'),
     h('Your name on the video'), nameBox);
+  const shareOut = el('div');
+  const give = (name, data, type) => {
+    const a = el('a', { href: URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type })), download: name, textContent: '⬇ Save ' + name });
+    a.style.cssText = 'display:block;padding:10px 0;color:#7fe;font-size:17px'; shareOut.append(a);
+  };
+  const timedNow = () => lines.filter(l => l.t != null && l.text).sort((a, b) => a.t - b.t);
+  const stamp = (t, sep) => { const ms = Math.round(Math.max(0, t) * 1000), p2 = (n, l = 2) => String(n).padStart(l, '0');
+    return `${p2(Math.floor(ms / 3600000))}:${p2(Math.floor(ms / 60000) % 60)}:${p2(Math.floor(ms / 1000) % 60)}${sep}${p2(ms % 1000, 3)}`; };
+  const shareBtn = (text, fn) => { const b = el('button', { textContent: text }); b.onclick = async () => { shareOut.textContent = ''; try { await fn(); } catch (e) { shareOut.textContent = 'Could not do that: ' + e.message; } }; return b; };
+  const fileName = () => ((songFile && songFile.name) || 'lyric-video').replace(/\.[^.]+$/, '');
+  const projectIn = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  projectIn.onchange = async () => {
+    const d = JSON.parse(await projectIn.files[0].text());
+    if (!d.main || !d.fx) throw new Error('not a Lyric Studio project');
+    localStorage.setItem('lyricStudio', JSON.stringify(d.main)); localStorage.setItem('lyricStudioFx', JSON.stringify(d.fx)); location.reload();
+  };
+  const shareBox = el('details', { className: 'opt' });
+  shareBox.append(el('summary', { textContent: '📦 Save and share (optional)' }),
+    h('YouTube extras'),
+    shareBtn('🖼 Make a thumbnail picture', async () => {
+      if (!lines.some(l => l.t != null)) throw new Error('make or time your lyrics first');
+      const keep = [cv.width, cv.height], tm = timedNow(); cv.width = 1280; cv.height = 720;
+      draw((tm[Math.min(1, tm.length - 1)] || { t: 1 }).t + nudge + 1.3);
+      const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.92)); [cv.width, cv.height] = keep;
+      give(fileName() + '-thumbnail.jpg', blob);
+    }),
+    shareBtn('💬 Subtitles for YouTube (.srt)', async () => {
+      const tm = timedNow(); if (!tm.length) throw new Error('make or time your lyrics first');
+      give(fileName() + '.srt', tm.map((l, i) => { const nx = tm[i + 1] ? tm[i + 1].t : l.t + 4, end = Math.max(l.t + 0.5, Math.min(nx, l.end || nx));
+        return `${i + 1}\n${stamp(l.t + nudge, ',')} --> ${stamp(end + nudge, ',')}\n${l.text}\n`; }).join('\n'), 'text/plain');
+    }),
+    shareBtn('🎤 Timed lyrics file (.lrc)', async () => {
+      const tm = timedNow(); if (!tm.length) throw new Error('make or time your lyrics first');
+      give(fileName() + '.lrc', tm.map(l => { const t = Math.max(0, l.t + nudge); return `[${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}]${l.text}`; }).join('\n'), 'text/plain');
+    }),
+    h('Projects'),
+    shareBtn('💾 Save this project (lyrics, timing, look)', async () => {
+      save(); saveFx();
+      give(fileName() + '-project.json', JSON.stringify({ main: JSON.parse(localStorage.getItem('lyricStudio')), fx: JSON.parse(localStorage.getItem('lyricStudioFx')) }), 'application/json');
+    }),
+    shareBtn('📂 Open a saved project', async () => projectIn.click()),
+    projectIn, shareOut);
   main.append(h('Song'), $('song'),
     h('Picture (tap one)'), scenes, gallery, clip, $('bg'),
     h('Font (tap one)'), fonts, el('label', { textContent: 'Optional: your own font file (.ttf / .otf)' }), $('fontFile'),
-    h('Lyrics'), $('text'), styleBox, moreBox, keyBox, go, $('alignStatus'), $('status'), $('dl'));
+    h('Lyrics'), $('text'), styleBox, moreBox, shareBox, keyBox, go, $('alignStatus'), $('status'), $('dl'));
   store.append(...old);
   $('au').hidden = true;
   document.querySelector('.top').after(main, store);
@@ -1034,6 +1079,9 @@ preview();
     } finally { go.disabled = false; }
   };
 })();
+</script>
+<script>
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 </script>
 </body>
 </html>
