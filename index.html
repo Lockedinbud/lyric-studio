@@ -153,6 +153,9 @@ $('bg').onchange = async e => {
     v.onloadeddata = () => bg = v;
     return;
   }
+  if (files.length === 1 && files[0].type === 'image/gif' && window.ImageDecoder) {
+    try { bg = await loadGif(files[0]); return; } catch (err) { /* use it as a still picture instead */ }
+  }
   for (const f of files) {
     const img = new Image();
     img.src = URL.createObjectURL(f);
@@ -274,6 +277,11 @@ function alignLines(rows, heard, duration) {
     else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
   }
   const matched = at.filter(t => t != null).length;
+  // short common words (I, a, the...) are often matched to the wrong place; keep them only next to a solid match
+  for (let i = 0; i < n; i++) if (at[i] != null && mine[i].w.length < 3) {
+    const near = [i - 1, i + 1].some(j => at[j] != null && Math.abs(at[j] - at[i]) < 2);
+    if (!near) { at[i] = null; ends[i] = null; }
+  }
   const anchors = [];
   at.forEach((t, i) => { if (t != null) anchors.push([i, t]); });
   const timeAt = i => {
@@ -281,13 +289,18 @@ function alignLines(rows, heard, duration) {
     for (const k of anchors) { if (k[0] <= i) a = k; else { b = k; break; } }
     return a[1] + (b[1] - a[1]) * (i - a[0]) / Math.max(1, b[0] - a[0]);
   };
-  let first = 0;
-  const out = rows.map((text, line) => {
-    const t = timeAt(first);
-    const count = mine.filter(x => x.line === line).length;
-    const last = count ? ends[first + count - 1] : null;
-    first += count;
-    return { t, text, end: last ? last + 1.2 : undefined };
+  const ts = [], te = [];
+  for (let i = 0; i < n; i++) ts[i] = Math.max(i ? ts[i - 1] : 0, at[i] != null ? at[i] : timeAt(i));
+  for (let i = 0; i < n; i++) te[i] = ends[i] != null ? Math.max(ends[i], ts[i] + 0.1) : ts[i + 1] != null ? ts[i + 1] : ts[i] + 0.4;
+  let k = 0;
+  const out = rows.map(text => { // a start time for every single word
+    const wt = [], we = [];
+    text.split(/\s+/).filter(Boolean).forEach(tok => {
+      if (norm(tok)) { wt.push(ts[k]); we.push(te[k]); k++; }
+      else { const pv = wt.length ? wt[wt.length - 1] : (ts[k] != null ? ts[k] : 0); wt.push(pv); we.push(pv); }
+    });
+    const t = wt.length ? wt[0] : (ts[k] != null ? ts[k] : 0);
+    return { t, text, wt, we, end: Math.max(...we, t + 0.5) + 0.8 };
   });
   return { lines: out, score: n ? matched / n : 0 };
 }
@@ -309,6 +322,8 @@ $('align').onclick = async () => {
     form.append('language', 'en');
     form.append('response_format', 'verbose_json');
     form.append('timestamp_granularities[]', 'word');
+    form.append('prompt', rows.join(' ').slice(0, 700)); // hints the AI toward your real words
+    form.append('temperature', '0');
     const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions',
       { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: form });
     const data = await res.json().catch(() => ({}));
@@ -425,11 +440,30 @@ function builtIn(kind, time, W, H) {
 }
 // ---------- Beat analysis (so effects can move with the music) ----------
 let envE = [], envK = [], envB = [], nudge = 0, exportDur = 0, exportStart = 0, exportEnd = 0, tanim = 'pop', filt = 'cine';
-let tstyle = 'plain', tcase = 'auto', vis = 'off', emoji = '', wm = '';
+let tstyle = 'plain', tcase = 'auto', vis = 'off', emoji = '', wm = '', posX = 50, wmode = 'follow', dragging = false, snapX = false;
 const adj = { b: 100, c: 100, s: 100, blur: 0 }, trim = { a: 0, b: 0 };
 const fx = { parts: true, glow: true, grain: true, leaks: true, pulse: true, vig: true, title: true, bars: false, bar: false, glitch: false, shake: false, fade: true, dots: true };
-function saveFx() { try { localStorage.setItem('lyricStudioFx', JSON.stringify({ fx, tanim, filt, nudge, tstyle, tcase, vis, emoji, adj, wm })); } catch (e) {} }
+function saveFx() { try { localStorage.setItem('lyricStudioFx', JSON.stringify({ fx, tanim, filt, nudge, tstyle, tcase, vis, emoji, adj, wm, posX, wmode })); } catch (e) {} }
 function setPreviewSize() { const f = $('fmt').value; cv.width = f === '16:9' ? 1280 : 720; cv.height = f === '9:16' ? 1280 : 720; }
+async function loadGif(file) {
+  const dec = new ImageDecoder({ data: await file.arrayBuffer(), type: 'image/gif' });
+  await dec.tracks.ready; await dec.completed;
+  const n = Math.min(dec.tracks.selectedTrack.frameCount, 400), frames = [], starts = []; let tt = 0;
+  for (let i = 0; i < n; i++) {
+    const { image } = await dec.decode({ frameIndex: i });
+    frames.push(await createImageBitmap(image, { resizeWidth: Math.min(image.displayWidth, 720), resizeQuality: 'medium' }));
+    starts.push(tt); tt += Math.max(0.02, (image.duration || 100000) / 1e6); image.close();
+  }
+  dec.close();
+  const c = document.createElement('canvas'); c.width = frames[0].width; c.height = frames[0].height;
+  return { isGif: true, frames, starts, total: tt, canvas: c };
+}
+function gifFrame(g, t) {
+  const tm = t % g.total; let k = g.frames.length - 1;
+  while (k > 0 && g.starts[k] > tm) k--;
+  g.canvas.getContext('2d').drawImage(g.frames[k], 0, 0, g.canvas.width, g.canvas.height);
+  return g.canvas;
+}
 async function analyse(file) {
   envE = []; envK = []; envB = [];
   try {
@@ -562,18 +596,19 @@ function drawLyrics(timed, i, tl, W, H, th, k) {
   for (let t = 0; t < 5; t++) {
     ctx.font = `${wt}${size}px ${fam}`;
     if ('letterSpacing' in ctx) ctx.letterSpacing = size * 0.03 + 'px';
-    L = layoutRows(text, W * 0.82, size * 0.1);
+    L = layoutRows(text, W * Math.min(0.82, 2 * Math.min(posX, 100 - posX) / 100), size * 0.1);
     if (L.rows.length <= 3) break;
     size *= 0.85;
   }
   const n = L.words.length, lh = size * 1.2, cy = H * $('pos').value / 100, dur = Math.max(0.6, stop - line.t);
   const span = Math.min(dur * 0.5, tanim === 'type' ? 0.14 * n : 0.08 * n + 0.1), stag = n > 1 ? span / (n - 1) : 0;
   const sungSpan = Math.min(dur * 0.8, 0.45 * n + 0.6);
+  const hw = !!(line.wt && line.wt.length === n && wmode !== 'stagger'); // real time of every word
   const emph = L.emph;
   const glow = fx.glow ? 0.3 + 0.7 * k : 0, accent = $('accent').value, base = $('color').value, ecol = th.emph || accent;
   const ex = easeOut(exitP);
   ctx.save();
-  ctx.translate(W / 2, cy);
+  ctx.translate(W * posX / 100, cy);
   if (fx.pulse) { const pl = 1 + k * 0.03; ctx.scale(pl, pl); }
   if (tanim === 'slam') {
     const p = clamp01(age / 0.35), z = 1 + (1 - easeOut(p)) * 0.9, sh = (1 - p) * size * 0.12;
@@ -588,7 +623,7 @@ function drawLyrics(timed, i, tl, W, H, th, k) {
       ctx.fill(); ctx.restore();
     }
     row.forEach(j => {
-      const w = L.ww[j], q = age - j * stag; let s = 1, a = 1, dy = 0, bl = 0;
+      const w = L.ww[j], q = hw && wmode === 'reveal' ? tl - line.wt[j] + 0.03 : age - j * stag; let s = 1, a = 1, dy = 0, bl = 0;
       if (tanim === 'type') { const p = clamp01(q / 0.12); a = p; s = 0.9 + 0.1 * easeOut(p); }
       else if (tanim === 'slam') a = clamp01(age / 0.08);
       else if (tanim === 'bounce') { const p = clamp01(q / 0.7); a = clamp01(p * 5); dy = -(1 - easeBounce(p)) * size * 1.2; }
@@ -597,11 +632,11 @@ function drawLyrics(timed, i, tl, W, H, th, k) {
       else { const p = clamp01(q / 0.45); s = 0.55 + 0.45 * easeBack(p); a = clamp01(p * 2.5); dy = (1 - easeOut(p)) * size * 0.35; bl = (1 - p) * 10; }
       a *= 1 - ex; dy -= ex * size * 0.25; bl += ex * 8; s *= 1 + ex * 0.05;
       if (a > 0.01) {
-        const sf = clamp01((tl - (line.t + 0.1 + (j / n) * sungSpan)) / 0.18), e = j === emph;
+        const sf = hw ? clamp01((tl - line.wt[j] + 0.02) / 0.12) : clamp01((tl - (line.t + 0.1 + (j / n) * sungSpan)) / 0.18), e = j === emph;
         ctx.save();
         ctx.translate(x + w / 2, y + dy);
         const sc = s * (e ? 1.1 : 1) * (1 + 0.16 * sf * (1 - sf)); ctx.scale(sc, sc);
-        ctx.globalAlpha = a * (0.6 + 0.4 * sf);
+        ctx.globalAlpha = a * (hw && wmode === 'follow' ? 0.4 + 0.6 * sf : 0.6 + 0.4 * sf);
         if (bl > 0.4 && 'filter' in ctx) ctx.filter = `blur(${bl * H / 720}px)`;
         const neon = tstyle === 'neon';
         if (tstyle !== 'box') {
@@ -627,7 +662,7 @@ function drawLyrics(timed, i, tl, W, H, th, k) {
   if (th.upcoming && timed[i + 1]) {
     ctx.save(); ctx.globalAlpha = 0.35 * (1 - ex); ctx.fillStyle = base;
     ctx.font = `${size * 0.5}px ${fam}`;
-    ctx.fillText(timed[i + 1].text, W / 2, cy + L.rows.length * lh / 2 + size * 0.9, W * 0.85);
+    ctx.fillText(timed[i + 1].text, W * posX / 100, cy + L.rows.length * lh / 2 + size * 0.9, W * 0.85);
     ctx.restore();
   }
 }
@@ -718,7 +753,7 @@ function countdown(timed, i, tl, W, H) {
   ctx.save(); ctx.fillStyle = $('color').value; ctx.shadowColor = $('accent').value; ctx.shadowBlur = size * 0.4;
   for (let j = 0; j < 3; j++) {
     ctx.globalAlpha = clamp01((r - j) * 3) * 0.9;
-    ctx.beginPath(); ctx.arc(W / 2 + (j - 1) * size * 0.7, cy, size * 0.16 * (1 + 0.25 * (1 - clamp01(r - j))), 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(W * posX / 100 + (j - 1) * size * 0.7, cy, size * 0.16 * (1 + 0.25 * (1 - clamp01(r - j))), 0, 7); ctx.fill();
   }
   ctx.restore();
 }
@@ -747,7 +782,7 @@ function draw(time) {
   ctx.translate(W / 2 + sx, H / 2 + sy); ctx.scale(zoom, zoom); ctx.translate(-W / 2, -H / 2);
   if (bg) {
     const paint = (m, alpha, dx, dy, z) => {
-      const bw = m.videoWidth || m.naturalWidth, bh = m.videoHeight || m.naturalHeight;
+      const bw = m.videoWidth || m.naturalWidth || m.width, bh = m.videoHeight || m.naturalHeight || m.height;
       const s = Math.max(W / bw, H / bh) * (1.08 + z);
       const fl = [adj.blur > 0 && `blur(${adj.blur * H / 720}px)`, adj.b !== 100 && `brightness(${adj.b}%)`, adj.c !== 100 && `contrast(${adj.c}%)`, adj.s !== 100 && `saturate(${adj.s}%)`].filter(Boolean).join(' ');
       ctx.globalAlpha = alpha; if (fl && 'filter' in ctx) ctx.filter = fl;
@@ -768,7 +803,7 @@ function draw(time) {
         else { if (age < 0.12) paint(prev, 1, px, py, pz); else paint(cur, 1, dx, dy, z + (1 - p) * 0.1); flash = (1 - age / 0.5) * 0.5; }
       } else paint(cur, 1, dx, dy, z);
     } else {
-      const [dx, dy] = drift(time, 0); paint(bg, 1, dx, dy, 0.04 + 0.03 * Math.sin(time / 10));
+      const [dx, dy] = drift(time, 0); paint(bg.isGif ? gifFrame(bg, time) : bg, 1, dx, dy, 0.04 + 0.03 * Math.sin(time / 10));
     }
     ctx.fillStyle = `rgba(0,0,0,${$('dim').value / 100})`; ctx.fillRect(0, 0, W, H);
     if (flash > 0) { ctx.fillStyle = `rgba(255,255,255,${flash})`; ctx.fillRect(0, 0, W, H); }
@@ -806,6 +841,14 @@ function draw(time) {
   if (fx.glitch) glitch(time, W, H, k);
   watermark(W, H);
   if (fx.bars) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H * 0.085); ctx.fillRect(0, H * 0.915, W, H * 0.085); }
+  if (dragging && !exporting) { // guides while you move the lyrics
+    const gx = W * posX / 100, gy = H * $('pos').value / 100;
+    ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = Math.max(1.5, H * 0.003); ctx.setLineDash([H * 0.012, H * 0.012]);
+    if (snapX) { ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+    if (i < 0) { ctx.setLineDash([]); ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.font = `${H * 0.045}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('Your lyrics will be here', gx, gy); }
+    ctx.restore();
+  }
   const t0 = exporting ? exportStart : 0, t1 = exporting ? exportEnd : au.duration;
   if (fx.bar && t1 > t0) { ctx.fillStyle = $('accent').value; ctx.globalAlpha = 0.8; ctx.fillRect(0, H - Math.max(3, H * 0.006), W * clamp01((time - t0) / (t1 - t0)), Math.max(3, H * 0.006)); ctx.globalAlpha = 1; }
   if (fx.fade && t1 > t0) {
@@ -940,7 +983,7 @@ preview();
   const old = [...document.querySelectorAll('body > section')];
   const main = el('section'), store = el('div', { hidden: true }), keyBox = el('div');
   const scenes = el('div', { className: 'grid' }), fonts = el('div', { className: 'grid' });
-  const gallery = el('button', { textContent: '🖼 Add from gallery (optional)' });
+  const gallery = el('button', { textContent: '🖼 Add pictures or a GIF (optional)' });
   gallery.onclick = () => { $('bg').accept = 'image/*'; $('bg').click(); };
   const clip = el('button', { textContent: '🎞 Use a video clip (optional)' });
   clip.onclick = () => { $('bg').accept = 'video/*'; $('bg').click(); };
@@ -950,7 +993,7 @@ preview();
   keyBox.append($('key').previousElementSibling, $('key'));
   $('text').placeholder = 'Paste the full lyrics here, one line per row.';
   $('text').value = '';
-  try { const s = JSON.parse(localStorage.getItem('lyricStudioFx')); if (s) { Object.assign(fx, s.fx); tanim = s.tanim || tanim; filt = s.filt || filt; nudge = +s.nudge || 0; tstyle = s.tstyle || tstyle; tcase = s.tcase || tcase; vis = s.vis || vis; emoji = s.emoji || ''; wm = s.wm || ''; Object.assign(adj, s.adj || {}); } } catch (e) {}
+  try { const s = JSON.parse(localStorage.getItem('lyricStudioFx')); if (s) { Object.assign(fx, s.fx); tanim = s.tanim || tanim; filt = s.filt || filt; nudge = +s.nudge || 0; tstyle = s.tstyle || tstyle; tcase = s.tcase || tcase; vis = s.vis || vis; emoji = s.emoji || ''; wm = s.wm || ''; Object.assign(adj, s.adj || {}); posX = +s.posX || 50; wmode = s.wmode || wmode; } } catch (e) {}
   const mkGrid = (items, isOn, tap) => {
     const box = el('div', { className: 'grid' });
     const refresh = () => [...box.children].forEach((b, n) => b.classList.toggle('on', isOn(items[n][0])));
@@ -963,6 +1006,7 @@ preview();
   const styleBox = el('details', { className: 'opt' });
   styleBox.append(el('summary', { textContent: '🎨 Effects, filters and shape (optional)' }),
     h('Text animation'), mkGrid([['pop', 'Pop'], ['slide', 'Slide up'], ['blur', 'Blur in'], ['type', 'Typewriter'], ['bounce', 'Bounce'], ['slam', 'Slam']], id => tanim === id, id => tanim = id),
+    h('Word timing'), mkGrid([['follow', 'Light up as sung'], ['reveal', 'Appear as sung'], ['stagger', 'Quick pop']], id => wmode === id, id => wmode = id),
     h('Filter'), mkGrid([['cine', 'Cinematic'], ['warm', 'Warm'], ['cool', 'Cool'], ['bw', 'Black & white'], ['dream', 'Dreamy'], ['none', 'None']], id => filt === id, id => filt = id),
     h('Effects (tap to switch on or off)'), mkGrid([['parts', 'Light particles'], ['glow', 'Text glow'], ['grain', 'Film grain'], ['leaks', 'Light leaks'], ['pulse', 'Beat pulse'], ['vig', 'Vignette'], ['title', 'Title card'], ['bars', 'Cinema bars'], ['bar', 'Progress bar'], ['glitch', 'Glitch on beat'], ['shake', 'Camera shake'], ['fade', 'Fade in / out'], ['dots', 'Countdown dots']], id => fx[id], id => fx[id] = !fx[id]),
     h('Video shape'), mkGrid([['16:9', 'Widescreen'], ['9:16', 'Vertical'], ['1:1', 'Square']], id => $('fmt').value === id, id => { $('fmt').value = id; setPreviewSize(); }),
@@ -984,7 +1028,7 @@ preview();
     h('Text style'), mkGrid([['plain', 'Plain'], ['outline', 'Outline'], ['box', 'Label box'], ['gradient', 'Gradient'], ['neon', 'Neon']], id => tstyle === id, id => tstyle = id),
     h('Letters'), mkGrid([['auto', 'Auto'], ['upper', 'CAPITALS'], ['lower', 'lowercase'], ['as', 'As typed']], id => tcase === id, id => tcase = id),
     h('Text size'), mkGrid([['6', 'Small'], ['8', 'Medium'], ['11', 'Large']], id => $('size').value === id, id => $('size').value = id),
-    h('Text position'), mkGrid([['22', 'Top'], ['50', 'Middle'], ['78', 'Bottom']], id => $('pos').value === id, id => $('pos').value = id),
+    h('Text position (or drag the preview)'), mkGrid([['22', 'Top'], ['50', 'Middle'], ['78', 'Bottom']], id => $('pos').value === id && posX === 50, id => { $('pos').value = id; posX = 50; }),
     h('Text colours'), pal,
     h('Music visual'), mkGrid([['off', 'Off'], ['bars', 'Bars'], ['mirror', 'Mirror'], ['circle', 'Circle'], ['wave', 'Wave']], id => vis === id, id => vis = id),
     h('Floating emoji'), mkGrid([['', 'Off'], ['✨', '✨'], ['💖', '💖'], ['🔥', '🔥'], ['🌸', '🌸'], ['👻', '👻'], ['⭐', '⭐'], ['❄️', '❄️']], id => emoji === id, id => emoji = id),
@@ -1051,7 +1095,7 @@ preview();
     mini.getContext('2d').drawImage(cv, 0, 0, 240, 135);
     const b = el('button', {});
     b.append(el('img', { src: mini.toDataURL(), alt: name }), name);
-    b.onclick = () => { $('template').value = id; bg = null; slides = []; $('bg').value = ''; mark(scenes, b); gallery.textContent = '🖼 Add from gallery (optional)'; save(); };
+    b.onclick = () => { $('template').value = id; bg = null; slides = []; $('bg').value = ''; mark(scenes, b); gallery.textContent = '🖼 Add pictures or a GIF (optional)'; save(); };
     scenes.append(b);
   });
   lines = keep; $('template').value = 'sky'; mark(scenes, scenes.firstChild);
@@ -1078,6 +1122,27 @@ preview();
       else if (/api key|401/i.test($('alignStatus').textContent)) keyBox.hidden = false;
     } finally { go.disabled = false; }
   };
+})();
+</script>
+<script>
+// ---------- Drag the lyrics on the preview ----------
+(() => {
+  const hint = document.createElement('div');
+  hint.textContent = '👆 Drag the preview to move your lyrics anywhere';
+  hint.style.cssText = 'font-size:12px;color:#aaa;text-align:center;margin-top:4px';
+  cv.after(hint); cv.style.touchAction = 'none'; cv.style.cursor = 'move';
+  const spot = e => {
+    const r = cv.getBoundingClientRect(), s = Math.min(r.width / cv.width, r.height / cv.height), cw = cv.width * s, ch = cv.height * s;
+    return [(e.clientX - (r.left + (r.width - cw) / 2)) / cw * 100, (e.clientY - (r.top + (r.height - ch) / 2)) / ch * 100];
+  };
+  const move = e => {
+    if (!dragging) return;
+    let [x, y] = spot(e); x = Math.max(15, Math.min(85, x)); y = Math.max(15, Math.min(85, y));
+    snapX = Math.abs(x - 50) < 3; posX = snapX ? 50 : x; $('pos').value = Math.round(y);
+  };
+  cv.onpointerdown = e => { dragging = true; try { cv.setPointerCapture(e.pointerId); } catch (err) {} move(e); };
+  cv.onpointermove = move;
+  cv.onpointerup = cv.onpointercancel = () => { dragging = false; snapX = false; saveFx(); save(); };
 })();
 </script>
 <script>
