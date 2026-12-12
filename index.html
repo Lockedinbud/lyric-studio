@@ -874,6 +874,7 @@ function draw(time) {
   emojiRain(time, W, H);
   drawVis(time, W, H);
 
+  drawOverlays(time, W, H);
   let i = -1;
   while (i + 1 < timed.length && timed[i + 1].t <= tl) i++;
   if (i >= 0) {
@@ -983,6 +984,7 @@ $('export').onclick = async () => {
         sent += n;
       }
       if (bg && bg.play) await seekVideo(bg, t % bg.duration);
+      for (const o of overlays) if (o.kind === 'video' && o.media && t >= o.t && t < o.t + o.d) await seekVideo(o.media, (o.ss + (t - o.t) * o.sp / 100) % (o.media.duration || 1));
       draw(t);
       await video.add(f / fps, 1 / fps);
       if (f % 15 === 0) {
@@ -1096,6 +1098,32 @@ const extraScene = (() => {
 function sceneDraw(kind, time, W, H) {
   for (const k of String(kind).split('+')) {
     if (k === 'stars' || k === 'hills' || k === 'ocean' || k === 'sakura') builtIn(k, time, W, H); else extraScene(k, time, W, H);
+  }
+}
+
+// ===== Stage 3: overlay layers (pictures, GIFs, videos placed over the background) =====
+const overlays = [], mediaStore = {};
+function drawOverlays(time, W, H) {
+  for (const o of overlays) {
+    if (time < o.t || time >= o.t + o.d || !o.media) continue;
+    const mt = o.ss + (time - o.t) * o.sp / 100, m = o.media;
+    let src = m;
+    if (o.kind === 'gif') src = gifFrame(m, mt);
+    else if (o.kind === 'video') {
+      const want = m.duration ? mt % m.duration : 0;
+      if (!exporting) { // preview: follow the song, correct drift
+        if (au.paused) { if (!m.paused) m.pause(); if (Math.abs(m.currentTime - want) > .25) m.currentTime = want; }
+        else { m.playbackRate = Math.max(.25, Math.min(4, o.sp / 100)); if (m.paused) m.play().catch(() => {}); if (Math.abs(m.currentTime - want) > .5) m.currentTime = want; }
+      }
+    }
+    const mw = src.videoWidth || src.naturalWidth || src.width, mh = src.videoHeight || src.naturalHeight || src.height; if (!mw || !mh) continue;
+    const c = Math.max(0, Math.min(45, o.c || 0)) / 100, sx = mw * c, sy = mh * c, sw = mw * (1 - 2 * c), sh = mh * (1 - 2 * c);
+    const w = W * o.s / 100, h = w * sh / sw;
+    let a = o.op / 100; const fd = Math.min(.4, o.d / 3); a *= Math.min(1, (time - o.t) / fd, (o.t + o.d - time) / fd);
+    ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, a)); ctx.translate(W * o.x / 100, H * o.y / 100); ctx.rotate(o.r * Math.PI / 180); ctx.scale(o.flip ? -1 : 1, 1);
+    ctx.drawImage(src, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
+    if (!exporting && window.__tl && __tl.sel === o) { ctx.globalAlpha = 1; ctx.strokeStyle = '#fff'; ctx.setLineDash([W * .012, W * .012]); ctx.lineWidth = Math.max(2, W * .004); ctx.strokeRect(-w / 2, -h / 2, w, h); }
+    ctx.restore();
   }
 }
 
@@ -1449,7 +1477,7 @@ function sceneDraw(kind, time, W, H) {
   const old = rd('lyricStudioTl', {}); Object.assign(trim, old.trim || {}); Object.assign(mix, old.mix || {});
   au.volume = Math.min(1, mix.vol / 100);
 
-  const Y = { ruler: 0, text: 26, bg: 82, aud: 118 }, HT = { ruler: 24, text: 52, bg: 32, aud: 58 }, TOTAL = 182;
+  const Y = { ruler: 0, text: 26, ov: 82, bg: 118, aud: 154 }, HT = { ruler: 24, text: 52, ov: 32, bg: 32, aud: 58 }, TOTAL = 216;
   let pps = 40, sx = 0, sel = null, snapOn = true, snapAt = null, dirty = true, W = 300, dpr = 1, mode = null;
   const undo = [], redo = [];
 
@@ -1470,6 +1498,7 @@ function sceneDraw(kind, time, W, H) {
     tb('⧉<small>Copy</small>', 'Duplicate the selected lyric line', dup),
     tb('🗑<small>Delete</small>', 'Delete the selected lyric line', del),
     tb('＋<small>Add line</small>', 'Add a lyric line at the playhead', add),
+    tb('🖼＋<small>Overlay</small>', 'Add a picture, GIF or video on top of the background', () => fin.click()),
     bSnap,
     tb('🔍−<small>Zoom out</small>', 'Zoom out', () => zoom(1 / 1.5)),
     tb('🔍＋<small>Zoom in</small>', 'Zoom in', () => zoom(1.5)),
@@ -1487,15 +1516,17 @@ function sceneDraw(kind, time, W, H) {
   const PAD = 22, X = t => (t - sx) * pps + PAD, T = x => (x - PAD) / pps + sx;
   const fmt = (t, d) => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (d ? s.toFixed(1).padStart(4, '0') : String(Math.floor(s)).padStart(2, '0')); };
   const aEnd = () => trim.b > trim.a ? trim.b : dur();
-  const snapshot = () => JSON.stringify({ lines, trim, mix });
+  const snapshot = () => JSON.stringify({ lines, trim, mix, ov: overlays.map(o => Object.assign({}, o, { media: undefined })) });
+  const isOv = s => overlays.includes(s);
   const afterEdit = () => { save(); sv(); showLines(); syncInputs(); dirty = true; renderInsp(); };
   function commit(before) { if (snapshot() !== before) { undo.push(before); if (undo.length > 60) undo.shift(); redo.length = 0; } afterEdit(); }
   function step(from, to) {
     if (!from.length) return toast('Nothing to ' + (from === undo ? 'undo' : 'redo') + '.');
-    const i = sel && sel !== 'audio' ? lines.indexOf(sel) : -1;
+    const i = sel && sel !== 'audio' ? lines.indexOf(sel) : -1, oi = overlays.indexOf(sel);
     to.push(snapshot()); const d = JSON.parse(from.pop());
     lines = d.lines; Object.assign(trim, d.trim); Object.assign(mix, d.mix); au.volume = Math.min(1, mix.vol / 100);
-    sel = sel === 'audio' ? 'audio' : (i >= 0 && lines[i]) || null; afterEdit();
+    overlays.length = 0; (d.ov || []).forEach(o => { o.media = mediaStore[o.id]; overlays.push(o); });
+    sel = sel === 'audio' ? 'audio' : oi >= 0 ? overlays[oi] || null : (i >= 0 && lines[i]) || null; afterEdit(); lastDraw = 0;
   }
   function syncInputs() {
     [...document.querySelectorAll('input[type=number]')].forEach(n => { if (/Start \(empty/.test(n.placeholder)) n.value = trim.a || ''; if (/End \(empty/.test(n.placeholder)) n.value = trim.b || ''; });
@@ -1512,6 +1543,7 @@ function sceneDraw(kind, time, W, H) {
   function change(fn) { const before = snapshot(); const r = fn(); if (r !== false) commit(before); }
   function lineAt(t) { const l = timed(), i = l.findIndex(x => vs(x) <= t && t < endOf(x, l)); return i >= 0 ? l[i] : null; }
   function split() {
+    if (isOv(sel)) return splitOv();
     const p = au.currentTime, l = sel && sel !== 'audio' ? sel : lineAt(p), list = timed();
     if (!l || !list.includes(l)) return toast('Move the playhead onto a lyric clip (or tap one), then tap Split.');
     const s = vs(l), e = endOf(l, list);
@@ -1527,6 +1559,7 @@ function sceneDraw(kind, time, W, H) {
     });
   }
   function dup() {
+    if (isOv(sel)) return dupOv();
     if (!sel || sel === 'audio') return toast('Tap a lyric clip first.');
     change(() => {
       const list = timed(), len = Math.max(.5, endOf(sel, list) - vs(sel)), n = JSON.parse(JSON.stringify(sel)), d = len;
@@ -1535,8 +1568,36 @@ function sceneDraw(kind, time, W, H) {
     });
   }
   function del() {
+    if (isOv(sel)) return change(() => { overlays.splice(overlays.indexOf(sel), 1); sel = null; lastDraw = 0; });
     if (!sel || sel === 'audio') return toast('Tap a lyric clip first.');
     change(() => { lines.splice(lines.indexOf(sel), 1); sel = null; });
+  }
+  function splitOv() {
+    const p = au.currentTime, o = sel;
+    if (p <= o.t + .15 || p >= o.t + o.d - .15) return toast('Put the playhead inside the clip, away from its edges.');
+    change(() => { const b = Object.assign({}, o, { t: p, d: o.t + o.d - p, ss: o.ss + (p - o.t) * o.sp / 100 }); o.d = p - o.t; overlays.splice(overlays.indexOf(o) + 1, 0, b); sel = b; });
+  }
+  function dupOv() {
+    if (overlays.length >= 8) return toast('Up to 8 overlays.');
+    change(() => { const o = sel, n = Object.assign({}, o, { t: o.t + o.d, x: Math.min(95, o.x + 4), y: Math.min(95, o.y + 4) }); overlays.splice(overlays.indexOf(o) + 1, 0, n); sel = n; });
+  }
+  const fin = el('input', { type: 'file', accept: 'image/*,video/*', multiple: true, hidden: true }); sec.append(fin);
+  fin.onchange = async () => { for (const f of [...fin.files]) await addOv(f); fin.value = ''; };
+  async function addOv(f) {
+    const before = snapshot(); let kind, media;
+    if (overlays.length >= 8) return toast('Up to 8 overlays on a phone.');
+    try {
+      if (f.type.startsWith('video')) {
+        if (new Set(overlays.filter(o => o.kind === 'video').map(o => o.id)).size >= 2) return toast('Use at most 2 video overlays on a phone.');
+        kind = 'video'; media = document.createElement('video'); media.muted = true; media.loop = true; media.playsInline = true; media.preload = 'auto'; media.src = URL.createObjectURL(f);
+        await new Promise((res, rej) => { media.onloadeddata = res; media.onerror = () => rej(new Error('video')); setTimeout(() => rej(new Error('slow')), 8000); });
+      } else if (f.type === 'image/gif' && window.ImageDecoder) { kind = 'gif'; media = await loadGif(f); }
+      else { kind = 'image'; media = await createImageBitmap(f); if (media.width > 1280) { media.close(); media = await createImageBitmap(f, { resizeWidth: 1280 }); } }
+    } catch (e) { return toast('Could not open ' + f.name); }
+    const id = 'o' + Date.now() + Math.random().toString(36).slice(2, 6); mediaStore[id] = media;
+    const full = kind === 'video' ? media.duration : kind === 'gif' ? media.total : 5;
+    const o = { id, name: f.name.replace(/\.[^.]+$/, '').slice(0, 18), kind, media, t: +(au.currentTime || 0).toFixed(2), d: +Math.max(1, Math.min(isFinite(full) ? full : 5, 8)).toFixed(2), ss: 0, x: 50, y: 50, s: 40, r: 0, op: 100, flip: false, c: 0, sp: 100 };
+    overlays.push(o); sel = o; lastDraw = 0; commit(before); toast('Added. Drag it on the preview to place it.');
   }
   function add() {
     change(() => { const t = Math.max(0, au.currentTime - nudge), n = { t, text: 'New lyric', end: t + 2.5 }; lines.push(n); sel = n; });
@@ -1552,6 +1613,26 @@ function sceneDraw(kind, time, W, H) {
   function renderInsp() {
     insp.textContent = '';
     if (!sel) { insp.append(el('div', { className: 'hint', textContent: 'Tap a lyric clip or the music to edit it. Drag a clip to move it and pull its ends to trim. Tap the ruler to move the playhead. Pinch or use the zoom buttons.' })); return; }
+    if (isOv(sel)) {
+      const o = sel;
+      const sl = (label, key, min, max, stp, unit) => {
+        const out = el('span', { textContent: o[key] + unit }), r = el('input', { type: 'range', min, max, step: stp, value: o[key] });
+        r.onpointerdown = () => r._b = snapshot(); r.oninput = () => { o[key] = +r.value; out.textContent = r.value + unit; dirty = true; lastDraw = 0; };
+        r.onchange = () => commit(r._b || snapshot()); const d = field(label, r); d.append(out); return d;
+      };
+      const two = el('div', { className: 'two' }), btns = el('div', { className: 'two' });
+      two.append(field('Starts at (s)', num(o.t.toFixed(2), 0, 9999, 0.1, v => o.t = Math.max(0, v))), field('Shows for (s)', num(o.d.toFixed(2), 0.3, 600, 0.1, v => o.d = Math.max(.3, v))));
+      const bt = (txt, fn) => { const b = el('button', { textContent: txt }); b.onclick = () => change(() => { fn(); lastDraw = 0; }); return b; };
+      btns.append(bt(o.flip ? '↔ Flipped (tap to undo)' : '↔ Flip left/right', () => o.flip = !o.flip),
+        bt('⬆ Bring forward', () => { const i = overlays.indexOf(o); if (i < overlays.length - 1) { overlays.splice(i, 1); overlays.splice(i + 1, 0, o); } }),
+        bt('⬇ Send back', () => { const i = overlays.indexOf(o); if (i > 0) { overlays.splice(i, 1); overlays.splice(i - 1, 0, o); } }),
+        bt('↺ Reset position', () => { o.x = 50; o.y = 50; o.s = 40; o.r = 0; o.c = 0; }));
+      insp.append(el('b', { textContent: '🖼 Overlay: ' + o.name + ' (' + o.kind + ')' }), sl('Size', 's', 5, 150, 1, '%'), sl('Left to right', 'x', 0, 100, 1, '%'), sl('Up and down', 'y', 0, 100, 1, '%'),
+        sl('Rotate', 'r', -180, 180, 1, '°'), sl('Opacity', 'op', 0, 100, 1, '%'), sl('Crop the edges', 'c', 0, 40, 1, '%'),
+        ...(o.kind === 'image' ? [] : [sl('Speed', 'sp', 25, 300, 5, '%')]), two, btns,
+        el('div', { className: 'hint', textContent: 'Tip: drag the picture on the preview to move it. Later overlays sit on top; use Bring forward or Send back to change the order.' }));
+      return;
+    }
     if (sel === 'audio') {
       const rg = (label, key, min, max, stp, unit, fn) => {
         const out = el('span', { textContent: mix[key] + unit }), r = el('input', { type: 'range', min, max, step: stp, value: mix[key] });
@@ -1589,7 +1670,7 @@ function sceneDraw(kind, time, W, H) {
     const c = ctxT, D = dur(), list = timed(), ph = au.currentTime || 0;
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, TOTAL); c.font = '11px system-ui,sans-serif'; c.textBaseline = 'middle';
     // lanes
-    [['text', '#161622'], ['bg', '#161622'], ['aud', '#161622']].forEach(([k, col]) => { c.fillStyle = col; c.fillRect(0, Y[k], W, HT[k]); });
+    [['text', '#161622'], ['ov', '#161622'], ['bg', '#161622'], ['aud', '#161622']].forEach(([k, col]) => { c.fillStyle = col; c.fillRect(0, Y[k], W, HT[k]); });
     c.fillStyle = '#181824'; c.fillRect(0, 0, W, HT.ruler);
     // ruler
     const steps = [.25, .5, 1, 2, 5, 10, 15, 30, 60, 120], st = steps.find(v => v * pps >= 58) || 300;
@@ -1605,6 +1686,16 @@ function sceneDraw(kind, time, W, H) {
       if (l.wt && w > 70) { c.fillStyle = 'rgba(255,255,255,.7)'; l.wt.forEach(v => { const wx = X(v + nudge); if (wx > x + 2 && wx < x + w - 2) c.fillRect(wx, Y.text + HT.text - 15, 1.5, 7); }); }
       if (on) { c.fillStyle = '#fff'; rr(x + 1, Y.text + 14, 5, 22, 2); c.fill(); rr(x + w - 6, Y.text + 14, 5, 22, 2); c.fill(); }
     });
+    c.restore();
+    // overlay track
+    c.save(); c.beginPath(); c.rect(0, Y.ov, W, HT.ov); c.clip();
+    overlays.forEach(o => {
+      const x = X(o.t), w = Math.max(3, o.d * pps); if (x > W || x + w < 0) return; const on = o === sel;
+      rr(x + .5, Y.ov + 3, w - 1, HT.ov - 6, 6); c.fillStyle = on ? '#14b8a6' : '#0f766e'; c.fill(); c.lineWidth = on ? 2 : 1; c.strokeStyle = on ? '#fff' : '#5eead4'; c.stroke();
+      if (w > 30) { c.save(); c.beginPath(); c.rect(x + 3, Y.ov, w - 6, HT.ov); c.clip(); c.fillStyle = '#fff'; c.fillText((o.kind === 'video' ? '🎞 ' : o.kind === 'gif' ? 'GIF ' : '🖼 ') + o.name, x + 6, Y.ov + HT.ov / 2); c.restore(); }
+      if (on) { c.fillStyle = '#fff'; rr(x + 1, Y.ov + 7, 5, 18, 2); c.fill(); rr(x + w - 6, Y.ov + 7, 5, 18, 2); c.fill(); }
+    });
+    if (!overlays.length) { c.fillStyle = '#666'; c.textAlign = 'left'; c.fillText('Tap 🖼＋ Overlay to add a picture, GIF or video', PAD + 8, Y.ov + HT.ov / 2); }
     c.restore();
     // background track (shows what is behind the lyrics)
     const bx0 = Math.max(0, X(0)), bx1 = Math.min(W, X(D));
@@ -1637,7 +1728,7 @@ function sceneDraw(kind, time, W, H) {
       if (mix.fo) { c.beginPath(); c.moveTo(xb, Y.aud); c.lineTo(xb - mix.fo * pps, Y.aud); c.lineTo(xb, Y.aud + HT.aud); c.fill(); }
     }
     // labels on the left
-    [['text', 'T'], ['bg', '▣'], ['aud', '♪']].forEach(([k, ch]) => { c.fillStyle = 'rgba(10,10,18,.78)'; c.fillRect(0, Y[k], 18, HT[k]); c.fillStyle = '#c9b8ff'; c.textAlign = 'center'; c.fillText(ch, 9, Y[k] + HT[k] / 2); });
+    [['text', 'T'], ['ov', '⧉'], ['bg', '▣'], ['aud', '♪']].forEach(([k, ch]) => { c.fillStyle = 'rgba(10,10,18,.78)'; c.fillRect(0, Y[k], 18, HT[k]); c.fillStyle = '#c9b8ff'; c.textAlign = 'center'; c.fillText(ch, 9, Y[k] + HT[k] / 2); });
     c.textAlign = 'left';
     // snap guide and playhead
     if (snapAt != null) { c.strokeStyle = '#ffd166'; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(X(snapAt), 0); c.lineTo(X(snapAt), TOTAL); c.stroke(); c.setLineDash([]); }
@@ -1657,6 +1748,7 @@ function sceneDraw(kind, time, W, H) {
     snapAt = null; if (!snapOn) return t;
     const list = timed(), c = [0, au.currentTime || 0, dur(), trim.a || 0, aEnd()];
     list.forEach(l => { if (l !== skip) c.push(vs(l), endOf(l, list)); });
+    overlays.forEach(o => { if (o !== skip) c.push(o.t, o.t + o.d); });
     let best = null, bd = 9 / pps; c.forEach(v => { const d = Math.abs(v - t); if (d < bd) { bd = d; best = v; } });
     if (best != null) { snapAt = best; return best; } return t;
   }
@@ -1667,7 +1759,14 @@ function sceneDraw(kind, time, W, H) {
     drag = { k: 'pan', x0: x, sx0: sx, moved: false, before: snapshot(), y };
     const list = timed();
     if (y < Y.text) { drag.k = 'seek'; seek(T(x)); return; }
-    if (y >= Y.text && y < Y.bg) {
+    if (y >= Y.ov && y < Y.bg) {
+      const hit = overlays.slice().reverse().find(o => x >= X(o.t) - 4 && x <= X(o.t + o.d) + 4);
+      if (hit) {
+        const x0 = X(hit.t), x1 = X(hit.t + hit.d), ed = Math.min(edge, (x1 - x0) / 3);
+        sel = hit; renderInsp(); dirty = true; lastDraw = 0;
+        drag = Object.assign(drag, { k: x - x0 < ed ? 'ovL' : x1 - x < ed ? 'ovR' : 'ovMove', ov: hit, off: T(x) - hit.t });
+      }
+    } else if (y >= Y.text && y < Y.ov) {
       const hit = list.slice().reverse().find(l => x >= X(vs(l)) - 4 && x <= X(endOf(l, list)) + 4);
       if (hit) {
         const x0 = X(vs(hit)), x1 = X(endOf(hit, list)), w = x1 - x0, ed = Math.min(edge, w / 3);
@@ -1700,6 +1799,9 @@ function sceneDraw(kind, time, W, H) {
       const l = drag.line, list = timed(), e = endOf(l, list); l.t = Math.max(0, Math.min(snap(T(x), l), e - .2)) - nudge;
     } else if (drag.k === 'trimR') {
       const l = drag.line, list = timed(), nx = list[list.indexOf(l) + 1]; let v = snap(T(x), l); v = Math.max(vs(l) + .2, nx ? Math.min(v, vs(nx)) : v); l.end = v - nudge;
+    } else if (drag.k === 'ovMove' && drag.moved) { const o = drag.ov; let s = T(x) - drag.off; const s1 = snap(s, o), s2 = snap(s + o.d, o); s = snapAt != null && Math.abs(s2 - (s + o.d)) < Math.abs(s1 - s) ? s2 - o.d : s1; o.t = +Math.max(0, s).toFixed(2); lastDraw = 0;
+    } else if (drag.k === 'ovL') { const o = drag.ov, v = Math.max(0, Math.min(snap(T(x), o), o.t + o.d - .3)), dl = v - o.t; o.ss += dl * o.sp / 100; o.d = +(o.d - dl).toFixed(2); o.t = +v.toFixed(2); lastDraw = 0;
+    } else if (drag.k === 'ovR') { const o = drag.ov; o.d = +Math.max(.3, snap(T(x), o) - o.t).toFixed(2); lastDraw = 0;
     } else if (drag.k === 'aTrimA') { trim.a = +Math.max(0, Math.min(snap(T(x)), aEnd() - 1)).toFixed(2); syncInputs(); }
     else if (drag.k === 'aTrimB') { const v = Math.max((trim.a || 0) + 1, Math.min(snap(T(x)), dur())); trim.b = v >= dur() - .05 ? 0 : +v.toFixed(2); syncInputs(); }
   });
@@ -1721,6 +1823,15 @@ function sceneDraw(kind, time, W, H) {
     if (e.key === 'Delete' || e.key === 'Backspace') del(); else if (e.key === ' ') { e.preventDefault(); play.click(); }
     else if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); step(undo, redo); } else if ((e.ctrlKey || e.metaKey) && e.key === 'y') { e.preventDefault(); step(redo, undo); }
   });
+
+  // while an overlay is selected, dragging the preview moves it (otherwise it moves the lyrics)
+  let ovd = null;
+  const spot = e => { const r = cv.getBoundingClientRect(), s = Math.min(r.width / cv.width, r.height / cv.height), cw = cv.width * s, ch = cv.height * s; return [(e.clientX - (r.left + (r.width - cw) / 2)) / cw * 100, (e.clientY - (r.top + (r.height - ch) / 2)) / ch * 100]; };
+  const ovMove = e => { let [x, y] = spot(e); x = Math.max(0, Math.min(100, x)); y = Math.max(0, Math.min(100, y)); sel.x = Math.abs(x - 50) < 3 ? 50 : Math.round(x); sel.y = Math.abs(y - 50) < 3 ? 50 : Math.round(y); lastDraw = 0; };
+  cv.addEventListener('pointerdown', e => { if (!isOv(sel)) return; e.stopImmediatePropagation(); ovd = snapshot(); try { cv.setPointerCapture(e.pointerId); } catch (err) {} ovMove(e); }, true);
+  cv.addEventListener('pointermove', e => { if (ovd == null) return; e.stopImmediatePropagation(); ovMove(e); }, true);
+  const ovUp = e => { if (ovd == null) return; e.stopImmediatePropagation(); const b = ovd; ovd = null; commit(b); };
+  cv.addEventListener('pointerup', ovUp, true); cv.addEventListener('pointercancel', ovUp, true);
 
   // ---- main loop: only repaints when something changed ----
   let lastPh = -1, lastN = -1, lastSig = '', lastNow = 0;
