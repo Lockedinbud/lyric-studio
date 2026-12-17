@@ -72,6 +72,40 @@ input[type=range]{padding:0}
 .tlinsp .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .tlinsp .hint{font-size:12px;color:#999;margin-top:6px}
 .tlinsp input[type=range]{padding:0}
+body.shell{padding:0;height:100dvh;overflow:hidden;overscroll-behavior:none}
+#app{display:flex;flex-direction:column;height:100dvh;max-width:760px;margin:0 auto}
+#bar{display:flex;align-items:center;gap:8px;padding:8px 12px;flex:none}
+#bar b{flex:1;font-size:16px}
+#bar button{width:auto;margin:0;padding:7px 14px;border-radius:18px;font-size:14px}
+#bar .chip{background:#262636;font-weight:500}
+#bar .expbtn{background:linear-gradient(90deg,#8b5cf6,#ff4a8d)}
+#stage{flex:1 1 0;min-height:110px;position:relative;padding:0 12px;display:flex}
+#stage canvas{width:100%;height:100%;max-height:none;object-fit:contain;border-radius:8px}
+.empty0{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.empty0 button{pointer-events:auto;width:auto;padding:14px 22px;border-radius:26px;font-size:16px;background:#6d4aff}
+.empty0[hidden]{display:none}
+body.shell #tlsec{flex:none;margin:0;padding:4px 12px 2px;background:none;border-radius:0}
+body.shell .tlbar{padding:2px 0}
+body.shell .tltools{padding:4px 0 0}
+body.shell .tb{min-width:50px;padding:4px 6px;font-size:16px}
+body.shell .tlinfo{min-height:16px;font-size:12px}
+body.inpanel #tlsec{display:none}
+#dock{flex:none;background:#14141f;border-top:1px solid #2a2a3c}
+.dtabs{display:flex;overflow-x:auto;scrollbar-width:none}
+.dtab{flex:none;width:66px;margin:0;padding:8px 0 6px;background:none;color:#d8d8e8;font-size:20px;line-height:1.1;display:flex;flex-direction:column;align-items:center;gap:3px;border-radius:0}
+.dtab small{font-size:10.5px;font-weight:500;color:#aaa}
+.dtab.on{color:#fff;background:#262642;box-shadow:inset 0 2px 0 var(--pur)}
+.panel{max-height:44vh;overflow-y:auto;display:flex;flex-direction:column}
+body.editing .panel{max-height:25vh}
+.phead{display:flex;align-items:center;padding:6px 12px 0;position:sticky;top:0;background:#14141f;z-index:1}
+.phead b{flex:1}
+.pdone{width:44px;margin:0;padding:4px;background:#262636;font-size:18px}
+.pbody{padding:4px 12px 14px}
+.pbody h3{font-size:13px;color:#b9a7ff;margin:12px 0 4px}
+.pbody h2{font-size:13px;margin:14px 0 4px}
+.pbody .hint{font-size:12px;color:#999;margin:8px 0}
+body.editing .tlinsp{margin:0;background:none;padding:0}
+.xp{height:10px;background:#262636;border-radius:6px;margin:10px 0;overflow:hidden}.xp span{display:block;height:100%;width:0;background:linear-gradient(90deg,#8b5cf6,#ff4a8d)}
 </style>
 </head>
 <body>
@@ -1610,7 +1644,8 @@ function drawOverlays(time, W, H) {
     const i = el('input', { type: 'number', min, max, step: stp, value: v }); i.onfocus = () => i._b = snapshot();
     i.onchange = () => { const b = i._b || snapshot(); fn(+i.value); commit(b); }; return i;
   }
-  function renderInsp() {
+  function renderInsp() { renderInsp0(); if (window.onSel) onSel(sel); }
+  function renderInsp0() {
     insp.textContent = '';
     if (!sel) { insp.append(el('div', { className: 'hint', textContent: 'Tap a lyric clip or the music to edit it. Drag a clip to move it and pull its ends to trim. Tap the ruler to move the playhead. Pinch or use the zoom buttons.' })); return; }
     if (isOv(sel)) {
@@ -1851,6 +1886,90 @@ function drawOverlays(time, W, H) {
   window.addEventListener('resize', () => dirty = true);
   size(); renderInsp(); fit(); requestAnimationFrame(loop);
   window.__tl = { get pps() { return pps; }, get sx() { return sx; }, get sel() { return sel; }, set sel(v) { sel = v; renderInsp(); dirty = true; }, undo, redo, split, dup, del, add, fit, zoom, seek, X, T, snapshot };
+})();
+
+</script>
+<script>
+// ===== Stage 4: editor shell (preview on top, timeline, bottom toolbar with tool panels) =====
+(() => {
+  const el = (t, p) => Object.assign(document.createElement(t), p);
+  const body = document.body, top = document.querySelector('.top'), tl = $('tlsec');
+  const main = [...document.querySelectorAll('body > section')].find(s => s !== tl);
+  const store = main.nextElementSibling;
+  // group the old "optional" boxes by their headings
+  const groups = {};
+  [...document.querySelectorAll('details.opt')].forEach(d => {
+    let key = null;
+    [...d.children].forEach(c => { if (c.tagName === 'SUMMARY') return; if (c.tagName === 'H2') { key = c.textContent; groups[key] = [c]; } else if (key) groups[key].push(c); });
+  });
+  const G = (...names) => names.flatMap(n => { if (!groups[n]) console.warn('missing group', n); return groups[n] || []; });
+  const detailsBy = txt => [...document.querySelectorAll('details.opt')].find(d => d.firstChild && d.firstChild.textContent.includes(txt));
+  const shareBox = detailsBy('Save and share'), speedBox = detailsBy('Speed and video');
+  speedBox.open = true;
+  const libBtn = [...document.querySelectorAll('button')].find(b => /^🖼 Background/.test(b.textContent));
+  const fontGrid = [...main.querySelectorAll('.grid')].find(g => g.firstChild && g.firstChild.style.fontFamily);
+  const fontLabel = $('fontFile').previousElementSibling;
+  const insp = tl.querySelector('.tlinsp'), fin = tl.querySelector('input[type=file]'), keyLabel = $('key').previousElementSibling;
+  const tip = t => el('div', { className: 'hint', textContent: t });
+  const head = t => el('h3', { textContent: t });
+  const manual = el('details', { className: 'opt' });
+  manual.append(el('summary', { textContent: '✋ Time lyrics by hand (optional)' }), $('start'), $('tap'), $('undo'), el('label', { textContent: 'Shift every line (seconds, negative = earlier)' }), $('shift'), $('doShift'), el('label', { textContent: 'Lines (seconds, then words)' }), $('lines'));
+  const addSong = el('button', { textContent: '🎵 Choose a song' }); addSong.onclick = () => $('song').click();
+  const addOvBtn = el('button', { textContent: '🖼＋ Add a picture, GIF or video overlay' }); addOvBtn.onclick = () => fin.click();
+  const bar = el('div', { className: 'xbar' }); const xp = el('div', { className: 'xp' }); const xi = el('span'); xp.append(xi); bar.append(xp);
+
+  const PANELS = {
+    audio: ['🎵', 'Audio', () => [addSong, $('song'), tip('Tap the purple music track in the timeline to change volume, fades, and where the song starts and ends.'), ...G('Use only part of the song (seconds)', 'Lyrics earlier / later', 'Music visual')]],
+    lyrics: ['📝', 'Lyrics', () => [$('text'), $('load'), $('align'), $('alignStatus'), keyLabel, $('key'), tip('Then use the timeline: tap a lyric clip to move, trim, split or edit it.'), manual]],
+    text: ['🔤', 'Text', () => [head('Font'), fontGrid, fontLabel, $('fontFile'), ...G('Text style', 'Letters', 'Text size', 'Text position (or drag the preview)', 'Text colours', 'Text animation', 'Word timing')]],
+    bg: ['🌄', 'Background', () => [libBtn, tip('Pick from the library, or add your own picture, GIF or video there.'), head('Darkness'), $('dim')]],
+    overlay: ['🖼', 'Overlay', () => [addOvBtn, tip('Put pictures, GIFs or videos on top of the background. After you add one, it opens for editing: size, rotate, opacity, crop, order. Drag it on the preview to place it.')]],
+    fx: ['✨', 'Effects', () => [...G('Effects (tap to switch on or off)', 'Floating emoji')]],
+    filters: ['🎨', 'Filters', () => [...G('Filter', 'Adjust your pictures and videos')]],
+    format: ['▢', 'Format', () => [...G('Video shape', 'Quality'), speedBox, ...G('Your name on the video')]],
+    export: ['📤', 'Export', () => [$('go'), $('export'), $('cancel'), bar, $('status'), $('dl'), shareBox]],
+    edit: ['✎', 'Edit clip', () => [insp]]
+  };
+  const dock = el('div', { id: 'dock' }), tabs = el('div', { className: 'dtabs' }), panel = el('div', { className: 'panel', hidden: true });
+  const ph = el('div', { className: 'phead' }), pt = el('b'), pc = el('button', { className: 'pdone', textContent: '✓' }); ph.append(pt, pc);
+  const pb = el('div', { className: 'pbody' }); panel.append(ph, pb); dock.append(panel, tabs);
+  // everything that is not on screen is parked in a hidden box so the rest of the app can still find it
+  const vault = el('div', { hidden: true }); body.append(vault);
+  Object.values(PANELS).forEach(p => vault.append(...p[2]().filter(Boolean)));
+  const park = () => vault.append(...pb.childNodes);
+  let cur = null;
+  function open(id) {
+    if (cur === id) return; park(); cur = id; const [ic, name, build] = PANELS[id];
+    pb.append(...build().filter(Boolean)); pt.textContent = ic + ' ' + name; panel.hidden = false;
+    body.classList.toggle('editing', id === 'edit'); body.classList.toggle('inpanel', id !== 'edit'); pb.scrollTop = 0;
+    [...tabs.children].forEach(b => b.classList.toggle('on', b.dataset.id === id));
+    chip.textContent = $('fmt').value + ' · ' + $('res').value + 'p'; setTimeout(() => window.dispatchEvent(new Event('resize')), 30);
+  }
+  function close() { park(); cur = null; panel.hidden = true; body.classList.remove('editing', 'inpanel'); [...tabs.children].forEach(b => b.classList.remove('on')); setTimeout(() => window.dispatchEvent(new Event('resize')), 30); }
+  pc.onclick = () => { close(); };
+  Object.entries(PANELS).forEach(([id, [ic, name]]) => { if (id === 'edit') return; const b = el('button', { className: 'dtab', innerHTML: ic + '<small>' + name + '</small>' }); b.dataset.id = id; b.onclick = () => cur === id ? close() : open(id); tabs.append(b); });
+  window.onSel = s => { if (s) open('edit'); else if (cur === 'edit') close(); };
+
+  // page layout
+  const app = el('div', { id: 'app' }), hdr = el('div', { id: 'bar' }), stage = el('div', { id: 'stage' });
+  const chip = el('button', { className: 'chip', textContent: '' }); chip.onclick = () => open('format');
+  const exp = el('button', { className: 'expbtn', textContent: 'Export' }); exp.onclick = () => open('export');
+  hdr.append(el('b', { textContent: '🎵 Lyric Studio' }), chip, exp);
+  const empty = el('div', { className: 'empty0' }); const eb = el('button', { textContent: '＋ Add your song to start' }); eb.onclick = () => $('song').click(); empty.append(eb); stage.append(cv, empty);
+  const bars = tl.querySelector('.tlbar'), tools = tl.querySelector('.tltools'), info = tl.querySelector('.tlinfo'), cvT = $('tl');
+  tl.querySelector('h2').remove(); tl.append(bars, cvT, tools, info);
+  app.append(hdr, stage, tl, dock);
+  body.prepend(app); top.hidden = true; top.style.display = 'none'; main.remove(); store.append(main);
+  body.classList.add('shell');
+  document.querySelectorAll('.top ~ div').forEach(d => { if (d !== app && d.querySelector && d.querySelector('#hint')) d.remove(); });
+  // the little hint under the preview
+  [...document.querySelectorAll('body > div')].forEach(d => { if (/Drag the preview/.test(d.textContent) && d !== app && !d.children.length) d.remove(); });
+  chip.textContent = $('fmt').value + ' · ' + $('res').value + 'p';
+  // export progress bar follows the status text ("... 42% ...")
+  new MutationObserver(() => { const m = /(\d+)\s*%/.exec($('status').textContent); xp.style.display = m ? 'block' : 'none'; if (m) xi.style.width = Math.min(100, +m[1]) + '%'; }).observe($('status'), { childList: true, characterData: true, subtree: true });
+  xp.style.display = 'none';
+  setInterval(() => { empty.hidden = !!au.src; }, 600);
+  empty.hidden = !!au.src;
 })();
 
 </script>
