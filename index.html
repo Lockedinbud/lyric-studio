@@ -1130,8 +1130,11 @@ const extraScene = (() => {
   };
 })();
 function sceneDraw(kind, time, W, H) {
-  for (const k of String(kind).split('+')) {
-    if (k === 'stars' || k === 'hills' || k === 'ocean' || k === 'sakura') builtIn(k, time, W, H); else extraScene(k, time, W, H);
+  for (const part of String(kind).split('+')) {
+    const [k, p] = part.split(':');
+    if (k === 'stars' || k === 'hills' || k === 'ocean' || k === 'sakura') builtIn(k, time, W, H);
+    else if (['tsunset', 'pastel', 'clouds', 'cloudsfast', 'nightsky', 'sunsea', 'sparkle'].includes(k)) skyScene(k, p, time, W, H);
+    else extraScene(k, time, W, H);
   }
 }
 
@@ -1160,6 +1163,72 @@ function drawOverlays(time, W, H) {
     ctx.restore();
   }
 }
+
+// ===== Sky and timelapse scenes =====
+const skyScene = (() => {
+  const mixc = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k), rgb = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a === undefined ? 1 : a})`;
+  const sm = k => k * k * (3 - 2 * k), tint = () => (THEMES[$('template').value] || {}).tint || ['255,255,255', '200,180,230'];
+  const PAL = [
+    [[[255, 205, 225], [255, 238, 205]], [[205, 195, 255], [255, 205, 232]], [[175, 215, 255], [255, 225, 238]]],
+    [[[88, 48, 170], [255, 128, 188]], [[140, 72, 200], [255, 170, 212]], [[70, 40, 150], [240, 110, 172]]],
+    [[[120, 100, 210], [230, 190, 255]], [[90, 80, 190], [255, 200, 240]], [[150, 120, 225], [210, 200, 255]]],
+    [[[255, 170, 210], [170, 220, 255]], [[255, 190, 225], [190, 235, 255]], [[230, 170, 255], [255, 215, 235]]]
+  ];
+  const SUN = [[[70, 110, 190], [255, 205, 125]], [[60, 60, 140], [255, 135, 75]], [[50, 30, 110], [255, 100, 145]], [[20, 15, 60], [150, 60, 150]]];
+  const fillSky = (top, bot, W, H) => { const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot)); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); };
+  const glow = (x, y, r, c, a) => { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, rgb(c, a)); g.addColorStop(1, rgb(c, 0)); ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2); };
+  return (k, p, time, W, H) => {
+    const u = H / 100, ph = parseFloat(p) || 0;
+    if (k === 'tsunset') {                          // sky slowly changes from golden hour to dusk and back (seamless loop)
+      const v = .5 - .5 * Math.cos(2 * Math.PI * (time / 56 + ph)), pos = v * 3, i = Math.min(2, Math.floor(pos)), f = sm(pos - i);
+      const top = mixc(SUN[i][0], SUN[i + 1][0], f), bot = mixc(SUN[i][1], SUN[i + 1][1], f); fillSky(top, bot, W, H);
+      const sx = W * .5, sy = H * (.52 + .2 * v); glow(sx, sy, 40 * u, mixc([255, 230, 170], [255, 120, 120], f), .55); glow(sx, sy, 12 * u, [255, 245, 215], .95);
+      ctx.fillStyle = 'rgba(255,248,225,.95)'; ctx.beginPath(); ctx.arc(sx, sy, 5.5 * u, 0, 7); ctx.fill();
+    } else if (k === 'pastel') {                    // soft colours that slowly drift (loops by itself)
+      const set = PAL[ph | 0] || PAL[0], q = (time / 18) % 3, i = Math.floor(q), f = sm(q - i), a = set[i], b = set[(i + 1) % 3];
+      fillSky(mixc(a[0], b[0], f), mixc(a[1], b[1], f), W, H);
+    } else if (k === 'clouds' || k === 'cloudsfast') {
+      const [hi, sh] = tint().map(s => s.split(',').map(Number)), spd = k === 'cloudsfast' ? 3.2 : 1;
+      for (let L = 0; L < 3; L++) {
+        const n = 7 + L * 2, span = W * 1.5;
+        for (let i = 0; i < n; i++) {
+          const r = (12 + rnd(i * 3 + L * 50) * 14) * u * (.75 + L * .3), x = ((rnd(i + L * 17) * span + time * (2.2 + L * 1.8) * u * spd) % span) - W * .25;
+          const y = H * (.12 + L * .2 + rnd(i + 90 + L) * .16), col = mixc(hi, sh, .55 - L * .22);
+          for (let c = 0; c < 4; c++) glow(x + (c - 1.5) * r * .8, y + Math.sin(c * 2.1 + i) * r * .15, r * 1.15, col, .085 + L * .02);
+        }
+      }
+    } else if (k === 'nightsky') {
+      const tops = [[3, 5, 18], [4, 4, 22], [6, 8, 26]], bots = [[26, 30, 74], [70, 34, 96], [38, 46, 92]], j = ph | 0;
+      fillSky(tops[j] || tops[0], bots[j] || bots[0], W, H);
+      ctx.save(); ctx.translate(W * .5, H * .5); ctx.rotate(-.5); const g = ctx.createLinearGradient(0, -H * .22, 0, H * .22); g.addColorStop(0, 'rgba(200,190,255,0)'); g.addColorStop(.5, 'rgba(200,190,255,.2)'); g.addColorStop(1, 'rgba(200,190,255,0)'); ctx.fillStyle = g; ctx.fillRect(-W, -H * .22, W * 2, H * .44); ctx.restore();
+      const px = W * .72, py = H * .95;      // the whole sky slowly turns around one point, like a timelapse
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 170; i++) {
+        const r = (8 + rnd(i) * 110) * u * 1.15, a0 = rnd(i + 300) * 6.283, a = a0 - time * .035, x = px + Math.cos(a) * r, y = py + Math.sin(a) * r * .9;
+        if (x < -5 || x > W + 5 || y < -5 || y > H * .9) continue;
+        const tw = .55 + .45 * Math.sin(time * 1.4 + i * 7), big = rnd(i + 700) > .86;
+        ctx.strokeStyle = `rgba(255,255,255,${(big ? .9 : .55) * tw})`; ctx.lineWidth = (big ? .42 : .22) * u;
+        ctx.beginPath(); ctx.arc(px, py, r, a - (big ? .05 : .025) / (1 + r / (80 * u)) * 3, a); ctx.stroke();
+      }
+      const sc = time % 11; if (sc < .9) { const k2 = sc / .9, sx = W * (.25 + .4 * k2), sy = H * (.1 + .2 * k2); ctx.strokeStyle = `rgba(255,255,255,${1 - k2})`; ctx.lineWidth = .35 * u; ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx - 9 * u, sy - 4 * u); ctx.stroke(); }
+    } else if (k === 'sunsea') {
+      const hz = H * .58, v = [[[255, 150, 90], [255, 205, 140]], [[255, 190, 110], [255, 232, 170]], [[255, 130, 170], [255, 195, 205]]][ph | 0] || [[255, 150, 90], [255, 205, 140]];
+      const g = ctx.createLinearGradient(0, 0, 0, hz); g.addColorStop(0, 'rgb(40,40,110)'); g.addColorStop(.6, rgb(mixc([120, 70, 140], v[0], .6))); g.addColorStop(1, rgb(v[1])); ctx.fillStyle = g; ctx.fillRect(0, 0, W, hz);
+      const sx = W * .5, sy = hz - 5 * u - 1.2 * u * Math.sin(time / 30); glow(sx, sy, 46 * u, v[0], .6); ctx.fillStyle = 'rgba(255,248,225,.97)'; ctx.beginPath(); ctx.arc(sx, sy, 7 * u, 0, 7); ctx.fill();
+      const sea = ctx.createLinearGradient(0, hz, 0, H); sea.addColorStop(0, rgb(mixc(v[0], [30, 40, 90], .45))); sea.addColorStop(1, 'rgb(12,18,48)'); ctx.fillStyle = sea; ctx.fillRect(0, hz, W, H - hz);
+      for (let y = hz + u; y < H; y += 1.6 * u) {           // sun glitter on the water
+        const d = (y - hz) / (H - hz), w = (10 + 36 * d) * u * (.55 + .45 * Math.sin(time * .9 + y * .09)), x = sx + Math.sin(time * .5 + y * .05) * 3 * u * d;
+        ctx.fillStyle = `rgba(255,235,185,${.5 * (1 - d * .6)})`; ctx.fillRect(x - w / 2, y, w, .7 * u);
+      }
+      for (let r = 0; r < 4; r++) { ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = .3 * u; ctx.beginPath(); for (let x = 0; x <= 40; x++) { const y = hz + (H - hz) * (.18 + r * .22) + Math.sin(x / 2.6 + time * .6 + r * 2) * (1 + r) * .5 * u; x ? ctx.lineTo(W * x / 40, y) : ctx.moveTo(0, y); } ctx.stroke(); }
+    } else if (k === 'sparkle') {
+      for (let i = 0; i < 36; i++) {
+        const x = rnd(i + 400) * W, y = rnd(i + 450) * H * .8, a = Math.max(0, Math.sin(time * .9 + i * 5)), s = (.6 + rnd(i + 500) * 1.4) * u * a; if (s < .05) continue;
+        ctx.fillStyle = `rgba(255,255,255,${.85 * a})`; ctx.beginPath(); ctx.moveTo(x, y - s * 2); ctx.lineTo(x + s * .35, y - s * .35); ctx.lineTo(x + s * 2, y); ctx.lineTo(x + s * .35, y + s * .35); ctx.lineTo(x, y + s * 2); ctx.lineTo(x - s * .35, y + s * .35); ctx.lineTo(x - s * 2, y); ctx.lineTo(x - s * .35, y - s * .35); ctx.fill();
+      }
+    }
+  };
+})();
 
 </script>
 <script>
@@ -1338,45 +1407,31 @@ function drawOverlays(time, W, H) {
   const el = (t, p) => Object.assign(document.createElement(t), p);
   const DEF = { soft: true, emph: '#ffffff', tint: ['255,200,230', '180,160,255'] };
   const S = (top, bottom, scene, o) => Object.assign({}, DEF, { top, bottom, scene }, o);
+  const SUNSET = ['255,226,190', '150,80,120'], WHITE = ['255,255,255', '230,205,240'], NIGHT = ['125,135,185', '20,25,60'];
   const LIB = [
-    ['sky', 'Soft sky', 'dreamy', 'pink purple clouds soft'], ['stars', 'Starry night', 'galaxy dreamy', 'stars night'],
-    ['hills', 'Sunset hills', 'sunset nature', 'hills orange'], ['ocean', 'Moon ocean', 'ocean', 'moon sea water'],
-    ['sakura', 'Sakura', 'anime romantic dreamy', 'cherry blossom petals pink'], ['crimson', 'Crimson night', 'dark anime', 'red moon swordsman lightning'],
-    ['neon', 'Neon night', 'dark', 'neon purple'], ['clean', 'Clean dark', 'minimal', 'plain simple'], ['sunset', 'Sunset glow', 'sunset', 'orange gradient'],
-    ['dream-lilac', 'Lilac dream', 'dreamy', 'lilac fireflies', S('#3a2a7a', '#f0a0d0', 'fireflies', { emph: '#ffe0f4' })],
-    ['dream-mint', 'Mint moon', 'dreamy', 'mint teal moon', S('#12304a', '#7fd6c8', 'moon+fireflies', { emph: '#e6fff9', tint: ['170,255,235', '200,230,255'] })],
-    ['dream-peach', 'Peach haze', 'dreamy', 'peach warm', S('#5a2a5a', '#ffb08a', 'dust', { emph: '#fff0e0', tint: ['255,210,170', '255,170,200'] })],
-    ['anime-city', 'Neon city', 'anime dark', 'city night skyline', S('#1a1040', '#ff6a9a', 'stars+city', { emph: '#ffe0ec', tint: ['255,140,190', '150,170,255'] })],
-    ['anime-rain', 'Rainy rooftops', 'anime dark', 'rain city', S('#0b1020', '#2a3c66', 'city+rain', { emph: '#d8e6ff', tint: ['150,190,255', '255,255,255'] })],
-    ['anime-moon', 'Blue moon', 'anime galaxy', 'moon blue night mountains', S('#050a24', '#2c3f8a', 'stars+moon+mountains', { emph: '#d0e0ff', tint: ['140,180,255', '255,255,255'] })],
-    ['dark-void', 'Black void', 'dark', 'black dust', S('#000000', '#14141c', 'dust', { soft: false })],
-    ['dark-nebula', 'Dark nebula', 'dark galaxy', 'purple nebula', S('#0a0014', '#2a0a45', 'nebula+dust', { tint: ['170,80,255', '255,60,150'] })],
-    ['ocean-deep', 'Deep sea', 'ocean dark', 'waves blue', S('#00131f', '#03546b', 'waves', { emph: '#bff3ff', tint: ['140,230,255', '120,170,255'] })],
-    ['ocean-dusk', 'Ocean dusk', 'ocean sunset', 'waves orange', S('#1b2a5a', '#ff8a6a', 'waves+moon', { emph: '#fff0d8', tint: ['255,190,140', '255,140,170'] })],
-    ['sunset-city', 'Sunset city', 'sunset anime', 'city orange skyline', S('#2a1050', '#ff7a40', 'city', { emph: '#ffe8c8', tint: ['255,170,90', '255,90,140'] })],
-    ['sunset-peaks', 'Peach peaks', 'sunset nature', 'mountains', S('#3b1255', '#ff9a6a', 'mountains', { emph: '#ffe8c8', tint: ['255,190,140', '255,140,180'] })],
-    ['forest', 'Misty forest', 'nature', 'green mountains fireflies', S('#04140c', '#2e6b3a', 'mountains+fireflies', { emph: '#e4ffe0', tint: ['170,255,170', '255,245,170'] })],
-    ['aurora', 'Aurora', 'nature galaxy', 'northern lights green', S('#020c1a', '#0a3a3a', 'aurora+stars', { emph: '#d8fff0', tint: ['120,255,200', '120,170,255'] })],
-    ['mist', 'Blue mist', 'nature minimal', 'fog mountains', S('#1d2b36', '#8fb0b8', 'mountains', { emph: '#eaf8ff', tint: ['200,225,235', '255,255,255'] })],
-    ['galaxy-blue', 'Blue galaxy', 'galaxy', 'nebula stars blue', S('#02030f', '#1c1050', 'nebula+stars', { emph: '#cfe3ff', tint: ['90,140,255', '160,100,255'] })],
-    ['galaxy-pink', 'Pink galaxy', 'galaxy dreamy', 'nebula magenta', S('#0a0220', '#40104a', 'nebula+stars', { emph: '#ffd6f0', tint: ['255,90,200', '140,100,255'] })],
-    ['rose', 'Rose hearts', 'romantic', 'hearts pink love', S('#3a0a2a', '#ff7aa8', 'hearts', { emph: '#ffe0ec', tint: ['255,150,190', '255,220,235'] })],
-    ['romance-night', 'Love night', 'romantic dark', 'hearts moon', S('#1a0a2a', '#a03a6a', 'moon+hearts', { emph: '#ffd6e8', tint: ['255,130,180', '200,160,255'] })],
-    ['vintage-sepia', 'Old sepia', 'vintage', 'sepia dust film', S('#2b1d12', '#b98a5a', 'dust', { soft: false, tint: ['255,220,170', '255,255,255'] })],
-    ['vintage-teal', 'Retro teal', 'vintage', 'teal gold dust', S('#10262a', '#b08d57', 'dust', { soft: false, tint: ['255,225,160', '160,230,230'] })],
-    ['vintage-rose', 'Faded rose', 'vintage romantic', 'dusty pink', S('#3a2630', '#c79a8a', 'dust', { soft: false, tint: ['255,200,190', '255,255,255'] })],
-    ['min-purple', 'Plain purple', 'minimal', 'simple', S('#1a1030', '#3a2070', null, { soft: false })],
-    ['min-slate', 'Plain slate', 'minimal', 'grey blue simple', S('#1c2430', '#2f3c50', null, { soft: false })],
-    ['min-black', 'Plain black', 'minimal', 'dark simple', S('#050505', '#0c0c0c', null, { soft: false })]
+    ['sunset-timelapse', 'Sunset sky timelapse', 'sunset clouds', 'sunset sky timelapse golden orange 4k', S('#4a3a8a', '#ff9a5a', 'tsunset+cloudsfast+mountains', { tint: SUNSET, emph: '#fff2d8' })],
+    ['golden-hour', 'Golden hour clouds', 'sunset clouds', 'golden hour sun clouds warm', S('#4a6ec0', '#ffc878', 'tsunset+clouds', { tint: SUNSET, emph: '#fff2d8' })],
+    ['dusk-sky', 'Dusk sky', 'sunset clouds', 'dusk purple pink evening', S('#2a1560', '#c0508a', 'tsunset:0.5+cloudsfast+mountains', { tint: ['255,200,220', '90,40,120'], emph: '#ffe6f2' })],
+    ['pink-clouds', 'Purple pink clouds loop', 'clouds aesthetic', 'purple pink clouds loop', S('#5a30aa', '#ff80bc', 'pastel:1+clouds', { tint: WHITE, emph: '#fff0fa' })],
+    ['purple-drift', 'Purple drift', 'clouds aesthetic', 'purple clouds fast moving', S('#5a30aa', '#ff80bc', 'pastel:1+cloudsfast+sparkle', { tint: WHITE, emph: '#fff0fa' })],
+    ['night-stars', 'Night sky stars timelapse', 'night', 'night sky stars timelapse rotating', S('#030512', '#1a1e4a', 'nightsky+mountains', { emph: '#dfe8ff' })],
+    ['milky-way', 'Milky way', 'night', 'milky way galaxy stars purple', S('#040416', '#46226a', 'nightsky:1+mountains', { emph: '#efe0ff' })],
+    ['moonlit-clouds', 'Moonlit clouds', 'night clouds', 'moon night clouds', S('#060818', '#262c5c', 'nightsky:2+moon+clouds', { tint: NIGHT, emph: '#e6eeff' })],
+    ['ocean-sunset', 'Ocean sunset slow motion', 'ocean sunset', 'ocean sunset slow motion sea waves', S('#28286e', '#ff9a5a', 'sunsea', { emph: '#fff2d8' })],
+    ['ocean-golden', 'Golden sea', 'ocean sunset', 'golden sea sun water', S('#28286e', '#ffd080', 'sunsea:1', { emph: '#fff6dc' })],
+    ['ocean-pink', 'Pink horizon sea', 'ocean sunset aesthetic', 'pink sea sunset horizon', S('#28286e', '#ff82aa', 'sunsea:2', { emph: '#ffe8f0' })],
+    ['aesthetic-sky', 'Aesthetic sky loop', 'aesthetic clouds', 'aesthetic sky background loop pastel', S('#ffcde0', '#ffeecd', 'pastel:0+clouds+sparkle', { tint: WHITE, emph: '#ffffff' })],
+    ['pastel-dream', 'Pastel dream sky', 'aesthetic clouds', 'pastel dream cotton candy sky', S('#ffaad2', '#aadcff', 'pastel:3+clouds+sparkle', { tint: WHITE, emph: '#ffffff' })],
+    ['lavender-sky', 'Lavender sky', 'aesthetic clouds', 'lavender violet sky clouds', S('#7864d2', '#e6beff', 'pastel:2+cloudsfast', { tint: WHITE, emph: '#ffffff' })]
   ].map(([id, name, cat, tags, spec]) => ({ id, name, cat, tags, spec }));
   LIB.forEach(b => {
     if (b.spec) { THEMES[b.id] = b.spec; $('template').append(el('option', { value: b.id, textContent: b.name })); }
     b.top = THEMES[b.id].top; b.bottom = THEMES[b.id].bottom;
   });
-  const CATS = [['all', 'All'], ['fav', '★ Favorites'], ['dreamy', 'Dreamy'], ['anime', 'Anime'], ['dark', 'Dark'], ['ocean', 'Ocean'], ['sunset', 'Sunset'], ['nature', 'Nature'], ['galaxy', 'Galaxy'], ['romantic', 'Romantic'], ['vintage', 'Vintage'], ['minimal', 'Minimal'], ['mine', 'My uploads']];
+  const CATS = [['all', 'All'], ['fav', '★ Favorites'], ['sunset', 'Sunset'], ['clouds', 'Clouds'], ['night', 'Night sky'], ['ocean', 'Ocean'], ['aesthetic', 'Aesthetic'], ['mine', 'My uploads']];
   const rd = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
   const wr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-  let fav = rd('lyricStudioFav', []), cat = 'all', query = '', current = rd('lyricStudioLib', 'sky'), uploads = [], mineOn = null;
+  let fav = rd('lyricStudioFav', []), cat = 'all', query = '', current = rd('lyricStudioLib', 'sunset-timelapse'), uploads = [], mineOn = null;
   const thumbs = {};
 
   // a small compressed picture of a background, made by the same renderer the video uses
@@ -1401,7 +1456,7 @@ function drawOverlays(time, W, H) {
 
   const sheet = el('div', { className: 'lib', hidden: true });
   const title = el('b', { textContent: 'Backgrounds' }), closeB = el('button', { className: 'x', textContent: '✕' });
-  const search = el('input', { type: 'search', placeholder: 'Search: ocean, moon, rain, pink…' });
+  const search = el('input', { type: 'search', placeholder: 'Search: sunset, clouds, stars, ocean…' });
   const chips = el('div', { className: 'chips' }), tiles = el('div', { className: 'tiles' });
   sheet.append(el('div', { className: 'hd' }), search, chips, tiles);
   sheet.firstChild.append(title, closeB);
@@ -1478,7 +1533,7 @@ function drawOverlays(time, W, H) {
   if (scenesGrid) { scenesGrid.hidden = true; scenesGrid.before(libBtn); }
   galleryB.forEach(b => b.hidden = true);
   if (!scenesGrid) $('go').before(libBtn);
-  if (!LIB.some(b => b.id === current)) current = 'sky';
+  if (!LIB.some(b => b.id === current)) current = 'sunset-timelapse';
   $('template').value = current; setLabel(nameOf(current));
 
   // ---- speed settings for slow phones ----
