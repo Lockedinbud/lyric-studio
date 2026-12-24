@@ -304,7 +304,7 @@ $('auto').onclick = async () => {
   const key = $('key').value.trim();
   if (!songFile) return alert('Choose a song first.');
   if (!key) return alert('Paste your Groq key in the box first.');
-  if (songFile.size > 25e6) return alert('This file is over 25 MB. Use an MP3.');
+  if (songFile.size > 80e6) return alert('This file is too big. Use an MP3.');
   $('auto').disabled = true;
   try {
     note('Step 1 of 2: AI is writing and timing the lyrics…');
@@ -421,6 +421,48 @@ function alignLines(rows, heard, duration) {
   out.forEach((l, x) => { const nx = out[x + 1]; if (nx && nx.t > l.end && nx.t - l.end < 10) l.end = nx.t; });
   return { lines: out, score: n ? matched / n : 0 };
 }
+// The song is cut into short overlapping pieces. Each piece is filtered to the singing range and sent with a hint of the lyrics expected at that point.
+function wavOf(s, gain) {
+  const n = s.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s[i] * gain)) * 32767, true);
+  return new Blob([buf], { type: 'audio/wav' });
+}
+async function transcribe(blob, prompt, key, note) {
+  for (let a = 0; a < 4; a++) {
+    const form = new FormData();
+    form.append('file', blob, 'part.wav'); form.append('model', 'whisper-large-v3'); form.append('language', 'en');
+    form.append('response_format', 'verbose_json'); form.append('timestamp_granularities[]', 'word'); form.append('prompt', prompt); form.append('temperature', '0');
+    let res; try { res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: form }); } catch (e) { if (a === 3) throw new Error('No internet connection.'); await new Promise(r => setTimeout(r, 2000)); continue; }
+    if (res.status === 429 || res.status >= 500) { const wait = Math.min(40, +res.headers.get('retry-after') || 8 * (a + 1)); note('The free AI is busy. Waiting ' + wait + ' seconds…'); await new Promise(r => setTimeout(r, wait * 1000)); continue; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || 'Error ' + res.status);
+    return data;
+  }
+  throw new Error('The free AI is too busy right now. Try again in a few minutes.');
+}
+async function listen(rows, key, note) {
+  note('Getting the song ready…');
+  const dec = await new OfflineAudioContext(2, 1, 16000).decodeAudioData(await songFile.arrayBuffer());
+  const sr = 16000, total = dec.duration, oc = new OfflineAudioContext(1, dec.length, sr), src = oc.createBufferSource(); src.buffer = dec;
+  const hp = oc.createBiquadFilter(), lp = oc.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 110; lp.type = 'lowpass'; lp.frequency.value = 6500;
+  src.connect(hp); hp.connect(lp); lp.connect(oc.destination); src.start();
+  const pcm = (await oc.startRendering()).getChannelData(0); let pk = 0; for (let i = 0; i < pcm.length; i += 3) pk = Math.max(pk, Math.abs(pcm[i]));
+  const gain = pk > 0 ? Math.min(8, .9 / pk) : 1, CH = 28, OV = 4, step = CH - OV, n = Math.max(1, Math.ceil(Math.max(0, total - OV) / step));
+  const all = []; let line = 0, fails = 0;
+  for (let k = 0; k < n; k++) {
+    const cs = k * step, ce = Math.min(total, cs + CH); if (ce - cs < 1.5) break;
+    note('AI is listening… part ' + (k + 1) + ' of ' + n);
+    const prompt = rows.slice(Math.max(0, line - 1), line + 6).join(' ').slice(0, 600);
+    let data; try { data = await transcribe(wavOf(pcm.subarray(Math.floor(cs * sr), Math.floor(ce * sr)), gain), prompt, key, note); } catch (e) { if (/key|auth|invalid|internet|busy/i.test(e.message) || ++fails > 2) throw e; continue; }
+    const ws = (data.words || []).map(w => ({ word: w.word, start: w.start + cs, end: w.end + cs })), lo = k ? cs + OV / 2 : 0, hi = ce >= total - .01 ? total + 1 : ce - OV / 2, keep = ws.filter(w => w.start >= lo && w.start < hi);
+    all.push(...keep);
+    const tail = keep.slice(-8).map(w => norm(w.word)).filter(Boolean);   // where in the lyrics are we now?
+    if (tail.length >= 3) { let best = -1, bs = 1; for (let x = Math.max(0, line - 3); x <= Math.min(rows.length - 1, line + 14); x++) { const set = new Set(rows[x].split(/\s+/).map(norm)), sc = tail.filter(w => set.has(w)).length; if (sc > bs) { bs = sc; best = x; } } if (best >= 0) line = Math.min(rows.length - 1, best + 1); }
+  }
+  if (!all.length) throw new Error('The AI heard no words. Is the song silent or the key wrong?');
+  return { list: all, duration: total };
+}
 $('align').onclick = async () => {
   const note = m => $('alignStatus').textContent = m;
   const key = $('key').value.trim();
@@ -428,24 +470,13 @@ $('align').onclick = async () => {
   if (!songFile) return alert('Choose a song first.');
   if (!key) return alert('Paste your Groq key at the top first.');
   if (rows.length < 3) return alert('Paste the full lyrics first, one line per row.');
-  if (songFile.size > 25e6) return alert('This file is over 25 MB. Use an MP3.');
+  if (songFile.size > 80e6) return alert('This file is too big. Use an MP3.');
   let ok = false;
   $('align').disabled = true;
   try {
     note('AI is listening to find the timing…');
-    const form = new FormData();
-    form.append('file', songFile);
-    form.append('model', 'whisper-large-v3');
-    form.append('language', 'en');
-    form.append('response_format', 'verbose_json');
-    form.append('timestamp_granularities[]', 'word');
-    form.append('prompt', rows.join(' ').slice(0, 700)); // hints the AI toward your real words
-    form.append('temperature', '0');
-    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions',
-      { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: form });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error?.message || 'Error ' + res.status);
-    const r = alignLines(rows, data.words || [], data.duration);
+    const heard = await listen(rows, key, note);
+    const r = alignLines(rows, heard.list, heard.duration);
     if (r.score === 0) throw new Error('The AI could not match any words. Use tap timing instead.');
     lines = r.lines; next = 0; syncing = false; showLines(); save();
     au.currentTime = 0; ok = true;
@@ -1180,6 +1211,7 @@ function sceneDraw(kind, time, W, H) {
   for (const part of String(kind).split('+')) {
     const [k, p] = part.split(':');
     if (k === 'stars' || k === 'hills' || k === 'ocean' || k === 'sakura') builtIn(k, time, W, H);
+    else if (k === 'real' || k === 'realsea' || k === 'realnight') realScene(k, p, time, W, H);
     else if (['tsunset', 'pastel', 'clouds', 'cloudsfast', 'nightsky', 'sunsea', 'sparkle'].includes(k)) skyScene(k, p, time, W, H);
     else extraScene(k, time, W, H);
   }
@@ -1275,6 +1307,112 @@ const skyScene = (() => {
       }
     }
   };
+})();
+
+// ===== Realistic skies: layered cloud noise with light and shadow, haze, sun glow, sea, milky way =====
+const realScene = (() => {
+  const hash = (x, y, s) => { let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1442695041); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const vn = (x, y, px, s) => {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy), x0 = ((xi % px) + px) % px, x1 = (x0 + 1) % px;
+    const a = hash(x0, yi, s), b = hash(x1, yi, s), c = hash(x0, yi + 1, s), d = hash(x1, yi + 1, s);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+  const fbm = (x, y, px, s, oct) => { let t = 0, a = .5, f = 1, n = 0; for (let o = 0; o < oct; o++) { t += a * vn(x * f, y * f, px * f, s + o); n += a; a *= .5; f *= 2; } return t / n; };
+  const ss = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const mix = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+  const css = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a === undefined ? 1 : a})`;
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  const cache = {};
+  function cloudTex(key, o) {          // repeats sideways without a seam, so it can slide forever
+    if (cache[key]) return cache[key];
+    const w = 256, h = 128, c = mk(w, h), x = c.getContext('2d'), im = x.createImageData(w, h), d = im.data;
+    for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
+      const nx = px / w * o.bx, ny = py / h * o.by, n = fbm(nx, ny, o.bx, o.seed, 5), n2 = fbm(nx + o.lx * .12, ny + o.ly * .12, o.bx, o.seed, 5);
+      let a = ss(1 - o.cover - .05, 1 - o.cover + .22, n); a *= Math.pow(Math.sin(Math.PI * (py + .5) / h), .7);
+      const lit = Math.max(0, Math.min(1, .5 + (n2 - n) * 7)), col = mix(o.shade, o.lit, lit), i = (py * w + px) * 4;
+      d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]; d[i + 3] = a * 255 * o.alpha;
+    }
+    x.putImageData(im, 0, 0); return cache[key] = c;
+  }
+  function band(key, kind) {            // milky way band, or sea sparkle
+    if (cache[key]) return cache[key];
+    const w = 256, h = 128, c = mk(w, h), x = c.getContext('2d'), im = x.createImageData(w, h), d = im.data;
+    for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
+      const i = (py * w + px) * 4;
+      if (kind === 'milky') {
+        const dy = (py / h - .5), core = Math.exp(-Math.pow(dy / .17, 2)), n = fbm(px / w * 6 + 3, py / h * 3, 6, 11, 5), dust = ss(.45, .7, fbm(px / w * 8, py / h * 5, 8, 31, 4));
+        const v = Math.max(0, core * (.35 + n * .9) * (1 - dust * .75)), col = mix([90, 90, 190], [255, 220, 245], Math.min(1, v * 1.1));
+        d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]; d[i + 3] = Math.min(255, v * 210);
+      } else {
+        const n = fbm(px / w * 10, py / h * 26, 10, 7, 4), v = ss(.56, .78, n);
+        d[i] = 255; d[i + 1] = 240; d[i + 2] = 205; d[i + 3] = v * 255;
+      }
+    }
+    x.putImageData(im, 0, 0); return cache[key] = c;
+  }
+  const PAL = {
+    sunset:   { top: [34, 44, 112], mid: [176, 84, 126], bot: [255, 168, 88], sun: [.5, .66], sc: [255, 198, 120], lit: [255, 196, 140], shade: [92, 52, 112], cover: .56, sp: 1 },
+    golden:   { top: [62, 112, 196], mid: [176, 168, 204], bot: [255, 212, 142], sun: [.62, .7], sc: [255, 232, 170], lit: [255, 238, 200], shade: [150, 122, 156], cover: .5, sp: .8 },
+    dusk:     { top: [22, 18, 66], mid: [116, 58, 130], bot: [255, 112, 122], sun: [.5, .8], sc: [255, 130, 120], lit: [255, 160, 150], shade: [48, 30, 92], cover: .58, sp: 1.8 },
+    pink:     { top: [86, 58, 178], mid: [198, 110, 200], bot: [255, 172, 206], sun: null, lit: [255, 214, 238], shade: [108, 70, 170], cover: .6, sp: 1 },
+    pink2:    { top: [70, 48, 160], mid: [214, 104, 190], bot: [255, 160, 190], sun: null, lit: [255, 205, 232], shade: [96, 60, 160], cover: .62, sp: 2.6 },
+    pastel:   { top: [255, 205, 228], mid: [255, 224, 220], bot: [255, 240, 208], sun: null, lit: [255, 255, 255], shade: [226, 198, 236], cover: .5, sp: .9 },
+    pastel2:  { top: [255, 172, 214], mid: [226, 196, 255], bot: [176, 222, 255], sun: null, lit: [255, 255, 255], shade: [214, 180, 240], cover: .52, sp: 1.2 },
+    lavender: { top: [118, 98, 210], mid: [178, 150, 236], bot: [232, 192, 255], sun: null, lit: [255, 240, 255], shade: [138, 108, 200], cover: .56, sp: 1.6 },
+    moon:     { top: [4, 6, 20], mid: [14, 20, 56], bot: [48, 50, 104], sun: null, lit: [118, 130, 190], shade: [14, 16, 44], cover: .42, sp: 1 }
+  };
+  function sky(name, time, W, H, hz) {
+    const P = PAL[name] || PAL.sunset, Hs = hz || H, key = name;
+    const g = ctx.createLinearGradient(0, 0, 0, Hs); g.addColorStop(0, css(P.top)); g.addColorStop(.55, css(P.mid)); g.addColorStop(1, css(P.bot)); ctx.fillStyle = g; ctx.fillRect(0, 0, W, Hs);
+    if (P.sun) {
+      const sx = W * P.sun[0], sy = Hs * P.sun[1] * (hz ? 1.12 : 1), r = Hs * 1.1, gg = ctx.createRadialGradient(sx, sy, 0, sx, sy, r);
+      gg.addColorStop(0, css(P.sc, .55)); gg.addColorStop(.25, css(P.sc, .2)); gg.addColorStop(1, css(P.sc, 0)); ctx.fillStyle = gg; ctx.fillRect(0, 0, W, Hs);
+    }
+    const far = cloudTex(key + 'f', { bx: 5, by: 2.4, seed: 3, cover: P.cover, lit: mix(P.lit, P.bot, .3), shade: mix(P.shade, P.mid, .35), lx: 0, ly: 1, alpha: .8 });
+    const near = cloudTex(key + 'n', { bx: 3, by: 2, seed: 9, cover: P.cover - .04, lit: P.lit, shade: P.shade, lx: 0, ly: 1, alpha: .95 });
+    [[far, .006, 1.4, 0, .62], [near, .013, 2.1, .1, .78]].forEach(([t, sp, k, y0, hh]) => {
+      const dw = W * k, dh = Hs * hh, x0 = -((time * sp * P.sp * dw) % dw); ctx.imageSmoothingEnabled = true;
+      for (let x = x0; x < W; x += dw) ctx.drawImage(t, x, Hs * y0, dw + 1, dh);
+    });
+    const hz2 = ctx.createLinearGradient(0, Hs * .55, 0, Hs); hz2.addColorStop(0, css(P.bot, 0)); hz2.addColorStop(1, css(P.bot, .5)); ctx.fillStyle = hz2; ctx.fillRect(0, Hs * .55, W, Hs * .45);
+    if (P.sun) { const sx = W * P.sun[0], sy = Hs * P.sun[1] * (hz ? 1.12 : 1); ctx.save(); ctx.globalCompositeOperation = 'lighter'; const c = ctx.createRadialGradient(sx, sy, 0, sx, sy, Hs * .16); c.addColorStop(0, 'rgba(255,246,225,.9)'); c.addColorStop(.3, css(P.sc, .35)); c.addColorStop(1, css(P.sc, 0)); ctx.fillStyle = c; ctx.fillRect(sx - Hs * .2, sy - Hs * .2, Hs * .4, Hs * .4); ctx.restore(); }
+  }
+  const gl = mk(256, 128), glx = gl.getContext('2d');
+  function sea(name, time, W, H) {
+    const P = PAL[name] || PAL.sunset, hz = H * .56, u = H / 100;
+    sky(name, time, W, H, hz);
+    const g = ctx.createLinearGradient(0, hz, 0, H); g.addColorStop(0, css(mix(P.bot, P.mid, .35))); g.addColorStop(.35, css(mix(P.mid, P.top, .55))); g.addColorStop(1, css(mix(P.top, [0, 0, 0], .55))); ctx.fillStyle = g; ctx.fillRect(0, hz, W, H - hz);
+    const sx = W * (P.sun ? P.sun[0] : .5), spark = band('spark', 'sea'), sh = H - hz;
+    glx.globalCompositeOperation = 'source-over'; glx.clearRect(0, 0, 256, 128);
+    const off = (time * 5) % 256; glx.drawImage(spark, -off, 0); glx.drawImage(spark, 256 - off, 0);
+    glx.globalCompositeOperation = 'destination-in'; const col = glx.createLinearGradient(((sx / W) * 256) - 70, 0, ((sx / W) * 256) + 70, 0); col.addColorStop(0, 'rgba(0,0,0,0)'); col.addColorStop(.5, 'rgba(0,0,0,1)'); col.addColorStop(1, 'rgba(0,0,0,0)'); glx.fillStyle = col; glx.fillRect(0, 0, 256, 128);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = .9; ctx.drawImage(gl, 0, hz, W, sh); ctx.restore();
+    ctx.save(); ctx.globalAlpha = .12; ctx.globalCompositeOperation = 'lighter';       // soft swell lines
+    for (let r = 0; r < 5; r++) { ctx.strokeStyle = css(P.lit); ctx.lineWidth = .25 * u; ctx.beginPath(); for (let x = 0; x <= 36; x++) { const y = hz + sh * (.12 + r * .2) + Math.sin(x / 2.8 + time * .35 + r * 1.7) * (.5 + r * .4) * u; x ? ctx.lineTo(W * x / 36, y) : ctx.moveTo(0, y); } ctx.stroke(); }
+    ctx.restore();
+    const hh = ctx.createLinearGradient(0, hz - 2 * u, 0, hz + 6 * u); hh.addColorStop(0, css(P.bot, 0)); hh.addColorStop(.4, css(P.bot, .55)); hh.addColorStop(1, css(P.bot, 0)); ctx.fillStyle = hh; ctx.fillRect(0, hz - 2 * u, W, 8 * u);
+  }
+  const star = [];
+  for (let i = 0; i < 520; i++) star.push([Math.random() * 0 + (hash(i, 1, 5)), hash(i, 2, 5), hash(i, 3, 5), hash(i, 4, 5)]);
+  function night(idx, time, W, H) {
+    const P = PAL.moon, u = H / 100, tint = [[40, 50, 110], [80, 40, 120], [40, 60, 120]][idx] || [40, 50, 110];
+    const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, css(P.top)); g.addColorStop(.6, css(mix(P.mid, tint, .5))); g.addColorStop(1, css(mix(P.bot, tint, .6))); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.translate(W * .5, H * .45); ctx.rotate(-.5 + time * .0016); ctx.globalAlpha = idx === 1 ? 1 : idx === 2 ? .25 : .75; ctx.drawImage(band('milky', 'milky'), -W * .85, -H * .6, W * 1.7, H * 1.2); ctx.restore();
+    const px = W * .7, py = H * 1.05, ang = time * .004;
+    for (let i = 0; i < star.length; i++) {
+      const s = star[i], r = (4 + s[0] * 175) * u, a = s[1] * 6.283 + ang, x = px + Math.cos(a) * r, y = py + Math.sin(a) * r * .95; if (x < 0 || x > W || y < 0 || y > H * .92) continue;
+      const big = s[2] > .955, tw = .6 + .4 * Math.sin(time * (.8 + s[3] * 1.6) + i * 3.1), sz = (big ? .36 : .15 + s[3] * .14) * u, al = (big ? .95 : .5 + s[3] * .45) * tw * (idx === 2 ? .6 : 1);
+      ctx.fillStyle = `rgba(${s[3] > .6 ? '255,235,215' : '215,228,255'},${al})`; ctx.beginPath(); ctx.arc(x, y, sz, 0, 7); ctx.fill();
+      if (big) { const gg = ctx.createRadialGradient(x, y, 0, x, y, sz * 5); gg.addColorStop(0, `rgba(210,225,255,${.35 * tw})`); gg.addColorStop(1, 'rgba(210,225,255,0)'); ctx.fillStyle = gg; ctx.fillRect(x - sz * 5, y - sz * 5, sz * 10, sz * 10); }
+    }
+    if (idx === 2) {
+      const mx = W * .74, my = H * .26, gg = ctx.createRadialGradient(mx, my, 0, mx, my, H * .5); gg.addColorStop(0, 'rgba(190,205,255,.45)'); gg.addColorStop(.3, 'rgba(150,170,240,.14)'); gg.addColorStop(1, 'rgba(150,170,240,0)'); ctx.fillStyle = gg; ctx.fillRect(0, 0, W, H);
+      const md = ctx.createRadialGradient(mx - 1.2 * u, my - 1.2 * u, 0, mx, my, 6.2 * u); md.addColorStop(0, '#fffdf3'); md.addColorStop(.7, '#e8e6e0'); md.addColorStop(1, '#bcbcc6'); ctx.fillStyle = md; ctx.beginPath(); ctx.arc(mx, my, 6.2 * u, 0, 7); ctx.fill();
+      const t = cloudTex('moonc', { bx: 4, by: 2.2, seed: 21, cover: .46, lit: [150, 165, 215], shade: [16, 20, 52], lx: 0, ly: 1, alpha: .9 }), dw = W * 1.8, x0 = -((time * .01 * dw) % dw); for (let x = x0; x < W; x += dw) ctx.drawImage(t, x, H * .08, dw + 1, H * .75);
+    }
+    const hz = ctx.createLinearGradient(0, H * .7, 0, H); hz.addColorStop(0, 'rgba(70,70,150,0)'); hz.addColorStop(1, 'rgba(90,80,170,.35)'); ctx.fillStyle = hz; ctx.fillRect(0, H * .7, W, H * .3);
+  }
+  return (k, p, time, W, H) => { if (k === 'real') sky(p, time, W, H); else if (k === 'realsea') sea(p, time, W, H); else if (k === 'realnight') night(+p || 0, time, W, H); };
 })();
 
 </script>
@@ -1456,20 +1594,20 @@ const skyScene = (() => {
   const S = (top, bottom, scene, o) => Object.assign({}, DEF, { top, bottom, scene }, o);
   const SUNSET = ['255,226,190', '150,80,120'], WHITE = ['255,255,255', '230,205,240'], NIGHT = ['125,135,185', '20,25,60'];
   const LIB = [
-    ['sunset-timelapse', 'Sunset sky timelapse', 'sunset clouds', 'sunset sky timelapse golden orange 4k', S('#4a3a8a', '#ff9a5a', 'tsunset+cloudsfast+mountains', { tint: SUNSET, emph: '#fff2d8' })],
-    ['golden-hour', 'Golden hour clouds', 'sunset clouds', 'golden hour sun clouds warm', S('#4a6ec0', '#ffc878', 'tsunset+clouds', { tint: SUNSET, emph: '#fff2d8' })],
-    ['dusk-sky', 'Dusk sky', 'sunset clouds', 'dusk purple pink evening', S('#2a1560', '#c0508a', 'tsunset:0.5+cloudsfast+mountains', { tint: ['255,200,220', '90,40,120'], emph: '#ffe6f2' })],
-    ['pink-clouds', 'Purple pink clouds loop', 'clouds aesthetic', 'purple pink clouds loop', S('#5a30aa', '#ff80bc', 'pastel:1+clouds', { tint: WHITE, emph: '#fff0fa' })],
-    ['purple-drift', 'Purple drift', 'clouds aesthetic', 'purple clouds fast moving', S('#5a30aa', '#ff80bc', 'pastel:1+cloudsfast+sparkle', { tint: WHITE, emph: '#fff0fa' })],
-    ['night-stars', 'Night sky stars timelapse', 'night', 'night sky stars timelapse rotating', S('#030512', '#1a1e4a', 'nightsky+mountains', { emph: '#dfe8ff' })],
-    ['milky-way', 'Milky way', 'night', 'milky way galaxy stars purple', S('#040416', '#46226a', 'nightsky:1+mountains', { emph: '#efe0ff' })],
-    ['moonlit-clouds', 'Moonlit clouds', 'night clouds', 'moon night clouds', S('#060818', '#262c5c', 'nightsky:2+moon+clouds', { tint: NIGHT, emph: '#e6eeff' })],
-    ['ocean-sunset', 'Ocean sunset slow motion', 'ocean sunset', 'ocean sunset slow motion sea waves', S('#28286e', '#ff9a5a', 'sunsea', { emph: '#fff2d8' })],
-    ['ocean-golden', 'Golden sea', 'ocean sunset', 'golden sea sun water', S('#28286e', '#ffd080', 'sunsea:1', { emph: '#fff6dc' })],
-    ['ocean-pink', 'Pink horizon sea', 'ocean sunset aesthetic', 'pink sea sunset horizon', S('#28286e', '#ff82aa', 'sunsea:2', { emph: '#ffe8f0' })],
-    ['aesthetic-sky', 'Aesthetic sky loop', 'aesthetic clouds', 'aesthetic sky background loop pastel', S('#ffcde0', '#ffeecd', 'pastel:0+clouds+sparkle', { tint: WHITE, emph: '#ffffff' })],
-    ['pastel-dream', 'Pastel dream sky', 'aesthetic clouds', 'pastel dream cotton candy sky', S('#ffaad2', '#aadcff', 'pastel:3+clouds+sparkle', { tint: WHITE, emph: '#ffffff' })],
-    ['lavender-sky', 'Lavender sky', 'aesthetic clouds', 'lavender violet sky clouds', S('#7864d2', '#e6beff', 'pastel:2+cloudsfast', { tint: WHITE, emph: '#ffffff' })]
+    ['sunset-timelapse', 'Sunset sky timelapse', 'sunset clouds', 'sunset sky timelapse golden orange 4k', S('#4a3a8a', '#ff9a5a', 'real:sunset', { tint: SUNSET, emph: '#fff2d8' })],
+    ['golden-hour', 'Golden hour clouds', 'sunset clouds', 'golden hour sun clouds warm', S('#4a6ec0', '#ffc878', 'real:golden', { tint: SUNSET, emph: '#fff2d8' })],
+    ['dusk-sky', 'Dusk sky', 'sunset clouds', 'dusk purple pink evening', S('#2a1560', '#c0508a', 'real:dusk', { tint: ['255,200,220', '90,40,120'], emph: '#ffe6f2' })],
+    ['pink-clouds', 'Purple pink clouds loop', 'clouds aesthetic', 'purple pink clouds loop', S('#5a30aa', '#ff80bc', 'real:pink', { tint: WHITE, emph: '#fff0fa' })],
+    ['purple-drift', 'Purple drift', 'clouds aesthetic', 'purple clouds fast moving', S('#5a30aa', '#ff80bc', 'real:pink2', { tint: WHITE, emph: '#fff0fa' })],
+    ['night-stars', 'Night sky stars timelapse', 'night', 'night sky stars timelapse rotating', S('#030512', '#1a1e4a', 'realnight:0', { emph: '#dfe8ff' })],
+    ['milky-way', 'Milky way', 'night', 'milky way galaxy stars purple', S('#040416', '#46226a', 'realnight:1', { emph: '#efe0ff' })],
+    ['moonlit-clouds', 'Moonlit clouds', 'night clouds', 'moon night clouds', S('#060818', '#262c5c', 'realnight:2', { tint: NIGHT, emph: '#e6eeff' })],
+    ['ocean-sunset', 'Ocean sunset slow motion', 'ocean sunset', 'ocean sunset slow motion sea waves', S('#28286e', '#ff9a5a', 'realsea:sunset', { emph: '#fff2d8' })],
+    ['ocean-golden', 'Golden sea', 'ocean sunset', 'golden sea sun water', S('#28286e', '#ffd080', 'realsea:golden', { emph: '#fff6dc' })],
+    ['ocean-pink', 'Pink horizon sea', 'ocean sunset aesthetic', 'pink sea sunset horizon', S('#28286e', '#ff82aa', 'realsea:pink', { emph: '#ffe8f0' })],
+    ['aesthetic-sky', 'Aesthetic sky loop', 'aesthetic clouds', 'aesthetic sky background loop pastel', S('#ffcde0', '#ffeecd', 'real:pastel', { tint: WHITE, emph: '#ffffff' })],
+    ['pastel-dream', 'Pastel dream sky', 'aesthetic clouds', 'pastel dream cotton candy sky', S('#ffaad2', '#aadcff', 'real:pastel2', { tint: WHITE, emph: '#ffffff' })],
+    ['lavender-sky', 'Lavender sky', 'aesthetic clouds', 'lavender violet sky clouds', S('#7864d2', '#e6beff', 'real:lavender', { tint: WHITE, emph: '#ffffff' })]
   ].map(([id, name, cat, tags, spec]) => ({ id, name, cat, tags, spec }));
   LIB.forEach(b => {
     if (b.spec) { THEMES[b.id] = b.spec; $('template').append(el('option', { value: b.id, textContent: b.name })); }
