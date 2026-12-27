@@ -1069,6 +1069,7 @@ function draw(time) {
   if (timed.length) titleCard(time, timed[0].t + nudge, W, H);
   if (fx.glitch) glitch(time, W, H, k);
   if (window.atmo) atmo(time, W, H, 'over');
+  if (window.postDraw) postDraw(time, W, H);
   watermark(W, H);
   if (fx.bars) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H * 0.085); ctx.fillRect(0, H * 0.915, W, H * 0.085); }
   if (dragging && !exporting) { // guides while you move the lyrics
@@ -1165,6 +1166,7 @@ $('export').onclick = async () => {
       if (f % fps === 0 && sent < s1) { // one second of audio at a time
         const n = Math.min(sr, s1 - sent), part = slice(audio, sent, n);
         fadeAudio(part, sent - s0, sr, s1 - s0);
+        if (window.sfxMix) sfxMix(part, sent / sr, sr);
         await sound.add(part);
         sent += n;
       }
@@ -2982,6 +2984,275 @@ function scene2(k, p, time, W, H) {
 
 </script>
 <script>
+// ===== Sounds & Music library (openly licensed audio from Openverse: Freesound, Jamendo, Wikimedia Commons) + sound mixing + beat/mood analysis =====
+(() => {
+  const el = (t, p) => Object.assign(document.createElement(t), p);
+  const rd = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+  const wr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+  const API = 'https://api.openverse.org/v1/audio/';
+  const CATS = {
+    music: [['Popular Shorts music', 'upbeat pop'], ['Viral edit audio', 'phonk'], ['Trending-style songs', 'pop song'], ['Anime edit music', 'epic orchestral'], ['Cinematic music', 'cinematic trailer'], ['Emotional and sad', 'sad piano'], ['Romantic', 'romantic piano'], ['Dark aesthetic', 'dark ambient'], ['Energetic', 'energetic electronic'], ['Instrumentals', 'instrumental'], ['Background music', 'chill background'], ['Meme music', 'funny comedy']],
+    meme: [['Funny meme sounds', 'funny'], ['Reaction sounds', 'reaction'], ['Dramatic reaction', 'dramatic sting'], ['Surprise', 'surprise'], ['Suspense', 'suspense'], ['Comedic effects', 'cartoon'], ['Viral short clips', 'boom'], ['Internet sounds', 'notification']],
+    sfx: [['Whoosh', 'whoosh'], ['Bass drops', 'bass drop'], ['Deep impacts', 'deep impact'], ['Heartbeats', 'heartbeat'], ['Camera shutter', 'camera shutter'], ['Glitch', 'glitch'], ['Risers', 'riser'], ['Explosions', 'explosion'], ['Thunder', 'thunder'], ['Rain and wind', 'rain wind'], ['Fire and sparks', 'fire crackle'], ['Footsteps', 'footsteps'], ['Punches and hits', 'punch'], ['Cinematic impacts', 'cinematic hit'], ['Reverse', 'reverse'], ['Transitions', 'transition swoosh'], ['Notifications', 'notification'], ['Anime attacks', 'energy blast'], ['Magic', 'magic spell'], ['Horror', 'horror']]
+  };
+  window.sfxs = [];
+  let favs = rd('lyricStudioSoundFav', []), recents = rd('lyricStudioSoundRecent', []), uses = rd('lyricStudioSoundUses', {});
+  let actx = null; const ctx48 = () => actx || (actx = new AudioContext({ sampleRate: 48000 }));
+  const lic = r => { const l = String(r.license || '').toLowerCase(); return (l === 'cc0' ? 'CC0 (free, no credit)' : l === 'pdm' ? 'Public domain' : 'CC ' + l.toUpperCase() + ' ' + (r.license_version || '') + (l.includes('by') ? ' (credit the creator)' : '')).trim() + (l.includes('nc') ? ' (NOT for commercial use)' : ''); };
+  const norm = r => ({ id: r.id, title: r.title || 'Untitled', by: r.creator || 'unknown', src: r.source || r.provider || '', url: r.url, dur: (r.duration || 0) / 1000, license: lic(r), lurl: r.license_url || '', page: r.foreign_landing_url || '', attr: r.attribution || '' });
+
+  async function search(q, kind, commercial) {
+    const cat = kind === 'music' ? 'music' : 'sound_effect';
+    const u = API + '?q=' + encodeURIComponent(q) + '&category=' + cat + '&page_size=20' + (commercial ? '&license_type=commercial' : '');
+    const r = await fetch(u); if (!r.ok) throw new Error('Openverse answered ' + r.status);
+    const d = await r.json(); return (d.results || []).filter(x => x.url).map(norm);
+  }
+  async function loadBuf(item) {
+    const r = await fetch(item.url); if (!r.ok) throw new Error('download ' + r.status);
+    return ctx48().decodeAudioData(await r.arrayBuffer());
+  }
+  window.sfxAdd = async function (item, t, opts) {
+    const buf = item.buf || await loadBuf(item); const s = Object.assign({ id: 's' + Math.random().toString(36).slice(2), item, buf, name: item.title, t: Math.max(0, t || 0), vol: 100, rate: 100, fi: 0, fo: 0.05, trimA: 0 }, opts || {});
+    sfxs.push(s); sfxs.sort((a, b) => a.t - b.t); uses[item.id || item.title] = (uses[item.id || item.title] || 0) + 1; wr('lyricStudioSoundUses', uses); return s;
+  };
+  window.sfxMix = function (part, absStart, sr) {
+    const n = part.length, a0 = absStart, a1 = absStart + n / sr;
+    for (const s of sfxs) {
+      if (!s.buf) continue; const rate = s.rate / 100, dur = (s.buf.duration - s.trimA) / rate;
+      if (s.t >= a1 || s.t + dur <= a0) continue;
+      const g0 = s.vol / 100, bsr = s.buf.sampleRate;
+      for (let c = 0; c < part.numberOfChannels; c++) {
+        const dst = part.getChannelData(c), src = s.buf.getChannelData(Math.min(c, s.buf.numberOfChannels - 1));
+        for (let i = Math.max(0, Math.floor((s.t - a0) * sr)); i < n; i++) {
+          const rel = a0 + i / sr - s.t, sp = (rel * rate + s.trimA) * bsr; if (sp >= src.length - 1) break; if (sp < 0) continue;
+          const k = sp | 0, fr = sp - k; let g = g0;
+          if (s.fi > 0) g *= Math.min(1, rel / s.fi); if (s.fo > 0) g *= Math.min(1, (dur - rel) / s.fo);
+          dst[i] = Math.max(-1, Math.min(1, dst[i] + (src[k] * (1 - fr) + src[k + 1] * fr) * g));
+        }
+      }
+    }
+  };
+  // preview while the song plays
+  const live = []; let prevT = 0, wasPaused = true;
+  const stopLive = () => { while (live.length) { try { live.pop().stop(); } catch (e) {} } };
+  window.sfxTick = function (time) {
+    if (!sfxs.length) return;
+    if ($('au').paused) { if (!wasPaused) stopLive(); wasPaused = true; prevT = time; return; }
+    wasPaused = false; if (Math.abs(time - prevT) > 0.6 || time < prevT) { stopLive(); prevT = time; return; }
+    for (const s of sfxs) if (s.buf && s.t > prevT && s.t <= time) {
+      const c = ctx48(); if (c.state === 'suspended') c.resume(); const src = c.createBufferSource(), g = c.createGain();
+      src.buffer = s.buf; src.playbackRate.value = s.rate / 100; g.gain.value = s.vol / 100; src.connect(g).connect(c.destination); src.start(0, s.trimA); live.push(src); src.onended = () => { const i = live.indexOf(src); if (i >= 0) live.splice(i, 1); };
+    }
+    prevT = time;
+  };
+
+  (function loop() { try { sfxTick($('au').currentTime || 0); } catch (e) {} requestAnimationFrame(loop); })();
+
+  // ---------- beats and mood (from the sound analysis the app already makes) ----------
+  window.songInfo = function () {
+    if (!envK.length) return null;
+    const beats = [], n = envK.length;
+    for (let i = 2; i < n - 2; i++) if (envK[i] >= 0.45 && envK[i] >= envK[i - 1] && envK[i] > envK[i + 1] && (!beats.length || i - beats[beats.length - 1] >= 8)) beats.push(i);
+    const hist = {}; for (let i = 1; i < beats.length; i++) { const d = (beats[i] - beats[i - 1]) / 30; if (d < 0.3 || d > 1.2) continue; let bpm = 60 / d; while (bpm < 70) bpm *= 2; while (bpm > 180) bpm /= 2; const k = Math.round(bpm / 2) * 2; hist[k] = (hist[k] || 0) + 1; }
+    const bpm = +(Object.entries(hist).sort((a, b) => b[1] - a[1])[0] || [0])[0] || 0;
+    let me = 0; for (let i = 0; i < envE.length; i++) me += envE[i]; me /= envE.length || 1;
+    let cs = 0, cw = 0, NB = 24, frames = Math.floor(envB.length / NB); for (let i = 0; i < frames; i += 3) for (let b = 0; b < NB; b++) { const v = envB[i * NB + b]; cs += b * v; cw += v; }
+    const cen = cw ? cs / cw / NB : 0.4, dens = beats.length / (n / 30 || 1);
+    let mood, why;
+    if (bpm >= 120 && me > 0.2) { mood = 'Energetic'; why = 'fast tempo and strong energy'; } else if (bpm && bpm <= 90 && me < 0.25) { mood = cen < 0.35 ? 'Dark and slow' : 'Calm and emotional'; why = 'slow tempo, soft energy'; } else if (cen < 0.33) { mood = 'Dark and heavy'; why = 'bass-heavy sound'; } else if (cen > 0.5) { mood = 'Bright and dreamy'; why = 'lots of high frequencies'; } else { mood = 'Balanced'; why = 'mid tempo, mixed sound'; }
+    const sug = { 'Energetic': ['cyber', 'Orbitron', 'bounce'], 'Dark and slow': ['smoky', 'Cinzel', 'fade'], 'Calm and emotional': ['midnight', 'Josefin Sans', 'float'], 'Dark and heavy': ['cursed', 'Pirata One', 'slam'], 'Bright and dreamy': ['purpledream', 'Pacifico', 'pop'], 'Balanced': ['darkanime', 'Bebas Neue', 'slide'] }[mood];
+    const moments = []; const sc = []; for (const i of beats) { let e = 0; for (let j = i; j < Math.min(n, i + 30); j++) e += envE[j]; sc.push([i / 30, envK[i] * e]); }
+    sc.sort((a, b) => b[1] - a[1]).forEach(([t]) => { if (moments.length < 8 && moments.every(m => Math.abs(m - t) > 3)) moments.push(t); }); moments.sort((a, b) => a - b);
+    return { bpm, mood, why, energy: me, beats: beats.map(i => i / 30), moments, theme: sug[0], font: sug[1], anim: sug[2], dens };
+  };
+
+  // ---------- panel ----------
+  const fmt = t => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+  const pv = new Audio(); pv.preload = 'none';
+  let panel = null;
+  window.styleUI.sounds = function () {
+    if (panel) { panel.redraw && panel.redraw(); return panel; }
+    const wrap = el('div'); let tab = 'sfx', cat = null, query = '', commercial = true, results = [], busy = '';
+    const msg = el('div', { className: 'hint' }), list = el('div'), catBar = el('div'), tabs = el('div', { className: 'grid' }), mineBox = el('div');
+    catBar.style.cssText = 'display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px';
+    const q = el('input', { type: 'search', placeholder: 'Search sounds, e.g. whoosh, piano, laugh' });
+    const say = t => { msg.textContent = t; };
+    const credit = () => { const used = [...new Map(sfxs.map(s => [s.item.id || s.item.title, s.item])).values()].filter(i => i.by); if (!used.length) return 'No online sounds used yet.'; return 'Sounds used:\n' + used.map(i => `• “${i.title}” by ${i.by} (${i.src}) — ${i.license}${i.page ? ' — ' + i.page : ''}`).join('\n'); };
+
+    function row(r, kind) {
+      const d = el('div'), fav = favs.some(f => f.id === r.id);
+      d.style.cssText = 'background:#14141f;border-radius:10px;padding:8px;margin:6px 0';
+      const t = el('div'); t.innerHTML = ''; const b = el('b', { textContent: r.title }); b.style.cssText = 'display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      const sm = el('small', { textContent: `${r.by} · ${r.src || 'Openverse'} · ${r.dur ? fmt(r.dur) + ' · ' : ''}${r.license}` }); sm.style.cssText = 'display:block;color:#999;font-size:11px;margin-top:2px';
+      t.append(b, sm); const bar = el('div', { className: 'row' }); bar.style.marginTop = '6px';
+      const play = el('button', { textContent: '▶ Preview' }), add = el('button', { textContent: kind === 'music' ? '＋ Add under video' : '＋ Add at playhead' }), star = el('button', { textContent: fav ? '★' : '☆' });
+      [play, add, star].forEach(x => { x.style.cssText = 'margin:0;padding:8px 4px;font-size:12px;background:#262636'; });
+      star.style.flex = '0 0 44px';
+      play.onclick = () => { if (!pv.paused && pv.src === r.url) { pv.pause(); play.textContent = '▶ Preview'; return; } pv.src = r.url; pv.play().then(() => { play.textContent = '⏸ Stop'; }).catch(() => say('This sound could not be played in the preview.')); pv.onended = () => { play.textContent = '▶ Preview'; }; remember(r); };
+      add.onclick = async () => { add.disabled = true; say('Downloading “' + r.title + '”…'); try { const at = isFinite($('au').currentTime) ? $('au').currentTime : 0; await sfxAdd(r, at); remember(r); say('Added at ' + at.toFixed(1) + ' s. Move it in “On your video” below.'); renderMine(); } catch (e) { say('Could not add this sound (' + (e.message || 'blocked by the sound host') + '). Open its page with the link below, download it, and add it with “Add my own sound”.'); } add.disabled = false; };
+      star.onclick = () => { favs = favs.some(f => f.id === r.id) ? favs.filter(f => f.id !== r.id) : [r, ...favs].slice(0, 80); wr('lyricStudioSoundFav', favs); star.textContent = favs.some(f => f.id === r.id) ? '★' : '☆'; };
+      bar.append(play, add, star); d.append(t, bar);
+      const extra = el('div'); extra.style.cssText = 'display:flex;gap:10px;margin-top:6px;font-size:11px;flex-wrap:wrap';
+      if (r.page) extra.append(Object.assign(el('a', { textContent: 'Source page', href: r.page, target: '_blank', rel: 'noopener' }), { style: 'color:#9db4ff' }));
+      if (r.lurl) extra.append(Object.assign(el('a', { textContent: 'Licence', href: r.lurl, target: '_blank', rel: 'noopener' }), { style: 'color:#9db4ff' }));
+      if (kind === 'music') { const us = el('button', { textContent: '🎵 Use as the song' }); us.style.cssText = 'margin:0;padding:5px 8px;font-size:11px;width:auto;background:#262636'; us.onclick = async () => { say('Downloading the track…'); try { const resp = await fetch(r.url), blob = await resp.blob(), f = new File([blob], (r.title || 'track').replace(/[^\w ]+/g, '') + '.mp3', { type: blob.type || 'audio/mpeg' }), dt = new DataTransfer(); dt.items.add(f); $('song').files = dt.files; $('song').dispatchEvent(new Event('change', { bubbles: true })); remember(r); say('Now using “' + r.title + '” as the song. Credit: ' + r.by + ', ' + r.license + '.'); } catch (e) { say('Could not download this track here (' + (e.message || 'blocked') + '). Use the Source page link, download it, and choose the file in the Audio tab.'); } }; extra.append(us); }
+      if (extra.children.length) d.append(extra); return d;
+    }
+    function remember(r) { recents = [r, ...recents.filter(x => x.id !== r.id)].slice(0, 40); wr('lyricStudioSoundRecent', recents); }
+    function show(items, kind, empty) { list.textContent = ''; if (!items.length) { list.append(el('div', { className: 'hint', textContent: empty || 'Nothing found. Try another word.' })); return; } items.forEach(r => list.append(row(r, kind))); }
+    async function run(qs, kind) {
+      say('Searching…'); list.textContent = '';
+      try { results = await search(qs, kind, commercial); say(results.length ? results.length + ' results from Openverse (openly licensed audio from Freesound, Jamendo and Wikimedia Commons).' : 'No results.'); show(results, kind); }
+      catch (e) { say('Could not search right now (' + (e.message || 'no connection') + '). Check your internet and try again.'); }
+    }
+    const kindOf = () => tab === 'music' ? 'music' : 'sfx';
+    function renderCats() {
+      catBar.textContent = ''; if (!CATS[tab]) { catBar.hidden = true; return; } catBar.hidden = false;
+      CATS[tab].forEach(([n, qs]) => { const b = el('button', { textContent: n }); b.style.cssText = 'flex:none;width:auto;padding:7px 12px;margin:0;border-radius:16px;background:#262636;font-size:12px' + (cat === qs ? ';outline:2px solid #8b7bff' : ''); b.onclick = () => { cat = qs; q.value = ''; renderCats(); run(qs, kindOf()); }; catBar.append(b); });
+    }
+    function setTab(id) {
+      tab = id; cat = null; [...tabs.children].forEach(b => b.classList.toggle('on', b.dataset.id === id)); renderCats(); list.textContent = '';
+      if (id === 'fav') { catBar.hidden = true; say(favs.length ? '' : 'Tap ☆ on any sound to keep it here.'); show(favs, 'sfx', 'No favourites yet.'); }
+      else if (id === 'recent') { catBar.hidden = true; const top = Object.entries(uses).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => k + ' (' + v + '×)'); say(top.length ? 'Your most-used: ' + top.join(', ') + '. (These counts are only from your own use on this phone.)' : ''); show(recents, 'sfx', 'Sounds you preview or add show up here.'); }
+      else say(id === 'trend' ? '' : 'Pick a category or search. Results are openly licensed (Creative Commons); the licence is shown on every sound.');
+      trend.hidden = id !== 'trend'; list.hidden = id === 'trend';
+    }
+    [['sfx', '💥 Sound effects'], ['meme', '😂 Meme and reaction'], ['music', '🎶 Music'], ['trend', '🔥 Trending'], ['fav', '★ Favourites'], ['recent', '🕘 Recent']].forEach(([id, n]) => { const b = el('button', { textContent: n }); b.dataset.id = id; b.onclick = () => setTab(id); tabs.append(b); });
+    const trend = el('div'); trend.innerHTML = '';
+    trend.append(el('div', { className: 'hint', textContent: 'There is no free, legal data feed of what is trending on TikTok, Reels or Shorts, so this app does not show invented “trending” charts. Real ways to use trending sounds:' }));
+    [['YouTube Audio Library (free music and sound effects)', 'https://studio.youtube.com/'], ['YouTube Shorts: add a trending sound with the official audio picker inside the YouTube app after you upload your video', 'https://support.google.com/youtube/answer/12609497'], ['Instagram Reels / TikTok: export this video without music, then add trending audio with their own “Add audio” button', 'https://help.instagram.com/']].forEach(([n, u]) => { const a = el('a', { textContent: '↗ ' + n, href: u, target: '_blank', rel: 'noopener' }); a.style.cssText = 'display:block;color:#9db4ff;margin:8px 0;font-size:13px'; trend.append(a); });
+    const qb = el('button', { textContent: '🔎 Search' }); qb.style.cssText = 'margin-top:6px';
+    qb.onclick = () => { if (q.value.trim()) { tab === 'trend' || tab === 'fav' || tab === 'recent' ? setTab('sfx') : 0; run(q.value.trim(), kindOf()); } };
+    q.onkeydown = e => { if (e.key === 'Enter') qb.onclick(); };
+    const com = el('div', { className: 'grid' }); com.style.gridTemplateColumns = '1fr 1fr'; [[true, '✅ Commercial use OK only'], [false, 'Show all licences']].forEach(([v, n]) => { const b = el('button', { textContent: n }); b.onclick = () => { commercial = v; [...com.children].forEach((x, i) => x.classList.toggle('on', i === (v ? 0 : 1))); }; com.append(b); }); com.firstChild.classList.add('on');
+    // my own sounds and video audio
+    const own = el('button', { textContent: '＋ Add my own sound (or take the sound out of a video)' }), ownIn = el('input', { type: 'file', accept: 'audio/*,video/*', multiple: true }); ownIn.hidden = true;
+    own.onclick = () => ownIn.click();
+    ownIn.onchange = async () => { for (const f of ownIn.files) { try { say('Reading ' + f.name + '…'); const buf = await ctx48().decodeAudioData(await f.arrayBuffer()); await sfxAdd({ title: f.name.replace(/\.[^.]+$/, ''), by: '', buf, license: 'my own file' }, isFinite($('au').currentTime) ? $('au').currentTime : 0); say('Added “' + f.name + '”.'); } catch (e) { say('Could not read ' + f.name + ' (' + (e.message || 'unsupported') + ').'); } } ownIn.value = ''; renderMine(); };
+    const credits = el('button', { textContent: '📋 Copy credits for my video description' }); credits.onclick = () => { const t = credit(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => say('Credits copied.'), () => say(t)); };
+    // timeline list
+    const mineHead = el('h3', { textContent: 'On your video' });
+    function renderMine() {
+      mineBox.textContent = ''; if (!sfxs.length) { mineBox.append(el('div', { className: 'hint', textContent: 'Sounds you add appear here. They play in the preview and are mixed into the exported video at the exact time you set.' })); return; }
+      sfxs.forEach(s => {
+        const d = el('div'); d.style.cssText = 'background:#14141f;border-radius:10px;padding:8px;margin:6px 0';
+        const h = el('b', { textContent: s.name }); h.style.cssText = 'display:block;font-size:13px;margin-bottom:4px';
+        const num = (lab, key, min, max, step, onc) => { const w = el('div'), i = el('input', { type: 'number', min, max, step, value: (+s[key]).toFixed(step < 1 ? 2 : 0) }); i.onchange = () => { s[key] = Math.max(min, Math.min(max, +i.value || 0)); if (onc) onc(); }; w.append(el('label', { textContent: lab }), i); return w; };
+        const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:6px';
+        g.append(num('Starts at (s)', 't', 0, 3600, 0.05, () => { sfxs.sort((a, b) => a.t - b.t); renderMine(); }), num('Volume %', 'vol', 0, 300, 5), num('Speed % (pitch)', 'rate', 25, 400, 5), num('Cut off start (s)', 'trimA', 0, Math.max(0, s.buf.duration - 0.1), 0.05), num('Fade in (s)', 'fi', 0, 10, 0.05), num('Fade out (s)', 'fo', 0, 10, 0.05));
+        const r = el('div', { className: 'row' }); r.style.marginTop = '6px';
+        const tst = el('button', { textContent: '▶ Test' }), ph = el('button', { textContent: '⌖ Playhead' }), del = el('button', { textContent: '✕ Remove' });
+        [tst, ph, del].forEach(x => { x.style.cssText = 'margin:0;padding:8px 4px;font-size:12px;background:#262636'; });
+        tst.onclick = () => { const c = ctx48(); if (c.state === 'suspended') c.resume(); const src = c.createBufferSource(), gn = c.createGain(); src.buffer = s.buf; src.playbackRate.value = s.rate / 100; gn.gain.value = s.vol / 100; src.connect(gn).connect(c.destination); src.start(0, s.trimA); };
+        ph.onclick = () => { s.t = Math.max(0, $('au').currentTime || 0); sfxs.sort((a, b) => a.t - b.t); renderMine(); };
+        del.onclick = () => { sfxs.splice(sfxs.indexOf(s), 1); renderMine(); };
+        r.append(tst, ph, del); d.append(h, g, r); mineBox.append(d);
+      });
+    }
+    wrap.append(el('h3', { textContent: 'Sounds & Music' }), tabs, q, qb, com, msg, catBar, trend, list, own, ownIn, credits, mineHead, mineBox);
+    wrap.redraw = renderMine; setTab('sfx'); renderMine(); return (panel = wrap);
+  };
+
+  // ---------- AI assist panel ----------
+  const EDITS = {
+    anime: ['Anime fight edit', 'Impacts on the big beats, whooshes just before, a bass drop at the strongest moment.', [['Whoosh', 'whoosh', -0.18], ['Deep impact', 'deep impact', 0], ['Anime attack', 'energy blast', 0]], 'sfx'],
+    sad: ['Sad edit', 'Soft piano music, quiet ambient sounds, no hard hits.', [['Rain and wind', 'rain wind', 0]], 'music:sad piano'],
+    cinematic: ['Cinematic edit', 'A riser into a deep impact, atmospheric sounds.', [['Riser', 'riser', -2], ['Cinematic impact', 'cinematic hit', 0]], 'sfx'],
+    funny: ['Funny edit', 'Meme sounds and comedic effects on the big moments.', [['Funny', 'funny', 0], ['Boom', 'boom', 0]], 'meme'],
+    velocity: ['Velocity edit', 'Whoosh and glitch transitions on beats, bass drops on drops.', [['Whoosh', 'whoosh', -0.12], ['Glitch', 'glitch', 0], ['Bass drop', 'bass drop', 0]], 'sfx'],
+    romantic: ['Romantic edit', 'Soft instrumentals and gentle magic sparkles.', [['Magic', 'magic spell', 0]], 'music:romantic piano']
+  };
+  let aiPanel = null;
+  window.styleUI.ai = function () {
+    if (aiPanel) return aiPanel;
+    const wrap = el('div'), info = el('div'), msg = el('div', { className: 'hint' }), plan = el('div'); let cur = null, edit = 'anime';
+    const say = t => { msg.textContent = t; };
+    const an = el('button', { textContent: '🧠 Analyse my song (tempo, mood, beats)' });
+    an.onclick = () => {
+      const s = songInfo(); info.textContent = '';
+      if (!s) return say('Choose a song first (Audio tab) and wait a few seconds for the sound analysis.');
+      cur = s; const fnm = s.font;
+      const l = (t) => info.append(el('div', { textContent: t }));
+      info.style.cssText = 'background:#14141f;border-radius:10px;padding:10px;margin:8px 0;font-size:13px;line-height:1.6';
+      l('🎼 Tempo: about ' + (s.bpm || '?') + ' BPM'); l('🎭 Mood: ' + s.mood + ' (' + s.why + ')'); l('⚡ Beats found: ' + s.beats.length); l('📍 Biggest moments: ' + (s.moments.map(fmt).join(', ') || 'none found'));
+      const ap = el('button', { textContent: '✨ Apply the suggested look (' + (s.mood) + ')' }); ap.onclick = () => { window.applyThemeById && applyThemeById(s.theme); $('font').value = `'${fnm}'`; ensureFont(fnm); tanim = s.anim; saveFx(); save(); say('Applied a ' + s.theme + ' theme with the font ' + fnm + ' and a ' + s.anim + ' animation. Change anything you like.'); };
+      const sn = el('button', { textContent: '🥁 Snap lyric lines to the nearest beat' }); sn.onclick = () => {
+        const tl = lines.filter(x => x.t != null); if (!tl.length) return say('No timed lyrics yet.'); const old = tl.map(x => x.t); let n = 0;
+        tl.forEach(x => { let best = null, bd = 0.15; for (const b of s.beats) { const d = Math.abs(b - (x.t + nudge)); if (d < bd) { bd = d; best = b; } } if (best != null) { x.t = best - nudge; n++; } });
+        showLines(); save(); say(n + ' of ' + tl.length + ' lines moved onto a beat (max 0.15 s). If it feels worse, use Undo in the timeline.'); window.__undoSnap = old;
+      };
+      info.append(ap, sn); say('This analysis is a simple measurement of your audio (not a cloud AI), so treat the mood as a suggestion.');
+    };
+    // sound recommendation by edit type
+    const types = el('div', { className: 'grid' });
+    Object.entries(EDITS).forEach(([id, e]) => { const b = el('button', { textContent: e[0] }); b.onclick = () => { edit = id; [...types.children].forEach(x => x.classList.toggle('on', x === b)); show(); }; if (id === 'anime') b.className = 'on'; types.append(b); });
+    function show() {
+      const e = EDITS[edit]; plan.textContent = ''; plan.append(el('div', { className: 'hint', textContent: e[1] + ' Suggested: ' + e[2].map(x => x[0]).join(', ') + (e[3].startsWith('music') ? ', ' + e[3].split(':')[1] + ' music' : '') + '.' }));
+      const go = el('button', { textContent: '🎬 Find and place these sounds on my video' }); go.onclick = async () => {
+        const s = cur || songInfo(); if (!s || !s.moments.length) return say('Analyse the song first (needs a loaded song with clear beats).');
+        go.disabled = true; let added = 0, fail = 0;
+        try {
+          for (const [nm, qs, lead] of e[2]) {
+            say('Looking for “' + nm + '” sounds…'); let items = []; try { items = (await search(qs, 'sfx', true)).filter(x => x.dur > 0.2 && x.dur < 8); } catch (er) { fail++; continue; }
+            if (!items.length) { fail++; continue; }
+            const it = items[0], buf = await loadBuf(it).catch(() => null); if (!buf) { fail++; continue; }
+            const take = e[0].startsWith('Velocity') ? s.beats.filter((_, i) => i % 8 === 0).slice(0, 12) : s.moments.slice(0, 5);
+            for (const m of take) { await sfxAdd(Object.assign({}, it, { buf }), Math.max(0, m + lead), { vol: 90 }); added++; }
+          }
+          say(added ? added + ' sound hits placed at the song’s strongest ' + (e[0].startsWith('Velocity') ? 'beats' : 'moments') + '. Open the Sounds tab → “On your video” to adjust or remove them. ' + (fail ? fail + ' sound type(s) could not be found or downloaded.' : '') : 'Could not download any sounds (internet or the sound host blocked it). Nothing was added.');
+        } catch (er) { say('Stopped: ' + (er.message || er)); }
+        go.disabled = false; panel && panel.redraw && panel.redraw();
+      };
+      plan.append(go);
+    }
+    wrap.append(el('h3', { textContent: 'Music analysis' }), an, info, el('h3', { textContent: 'AI sound suggestions by edit type' }), types, plan, msg); show(); return (aiPanel = wrap);
+  };
+})();
+
+</script>
+<script>
+// ===== Post effects: RGB split, chromatic aberration, VHS, lens flare, cinematic blur, animated gradient (pure functions of time) =====
+(() => {
+  const el = (t, p) => Object.assign(document.createElement(t), p);
+  const LIST = [['rgb', '🔴🔵 RGB split'], ['chroma', '🌈 Chromatic aberration'], ['vhs', '📼 VHS tape'], ['flare', '✨ Lens flare'], ['cblur', '🎬 Cinematic blur edges'], ['grad', '🌅 Animated gradient']];
+  let saved = {}; try { saved = JSON.parse(localStorage.getItem('lyricStudioPost')) || {}; } catch (e) {}
+  window.postfx = {}; LIST.forEach(([id]) => { postfx[id] = Object.assign({ on: 0, i: 50 }, saved[id] || {}); });
+  const save = () => { try { localStorage.setItem('lyricStudioPost', JSON.stringify(postfx)); } catch (e) {} };
+  let tmp = null, tc = null;
+  const copy = (W, H) => { if (!tmp || tmp.width !== W || tmp.height !== H) { tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H; tc = tmp.getContext('2d'); } tc.globalCompositeOperation = 'source-over'; tc.clearRect(0, 0, W, H); tc.drawImage(cv, 0, 0, W, H); return tmp; };
+  const rnd = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+  window.postDraw = function (t, W, H) {
+    const P = postfx; if (!LIST.some(([id]) => P[id].on)) return;
+    const k = (id) => P[id].i / 100;
+    if (P.grad.on) { const a = t * 0.4, g = ctx.createLinearGradient(W / 2 + Math.cos(a) * W, H / 2 + Math.sin(a) * H, W / 2 - Math.cos(a) * W, H / 2 - Math.sin(a) * H); g.addColorStop(0, 'hsla(' + (t * 30 % 360) + ',90%,55%,1)'); g.addColorStop(1, 'hsla(' + ((t * 30 + 120) % 360) + ',90%,55%,1)'); ctx.save(); ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = 0.15 + 0.6 * k('grad'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+    if (P.cblur.on) { const s = copy(W, H); ctx.save(); const r = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.25, W / 2, H / 2, Math.max(W, H) * 0.7); r.addColorStop(0, '#fff'); r.addColorStop(1, '#000'); const m = document.createElement('canvas'); ctx.filter = 'blur(' + Math.round(W * 0.012 * (0.4 + k('cblur') * 1.6)) + 'px)'; ctx.globalAlpha = 0.9; ctx.drawImage(s, 0, 0); ctx.filter = 'none'; ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+      // sharp centre restored through a soft ellipse
+      ctx.save(); ctx.beginPath(); ctx.ellipse(W / 2, H / 2, W * 0.55, H * 0.36, 0, 0, 7); ctx.clip(); ctx.drawImage(s, 0, 0); ctx.restore(); ctx.restore(); }
+    if (P.rgb.on || P.chroma.on) {
+      const s = copy(W, H); let d = 0, edge = false;
+      if (P.rgb.on) d = W * 0.012 * k('rgb') * (0.6 + 0.4 * Math.sin(t * 9));
+      if (P.chroma.on) { d = Math.max(d, W * 0.006 * k('chroma')); edge = true; }
+      ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+      [['#f00', -d], ['#0f0', 0], ['#00f', d]].forEach(([c, o]) => { const l = document.createElement('canvas'); l.width = W; l.height = H; const x = l.getContext('2d'); x.drawImage(s, o, 0); x.globalCompositeOperation = 'multiply'; x.fillStyle = c; x.fillRect(0, 0, W, H); ctx.drawImage(l, 0, 0); });
+      ctx.restore(); }
+    if (P.vhs.on) { const q = k('vhs'); ctx.save(); ctx.globalAlpha = 0.12 * q + 0.04; ctx.fillStyle = '#000'; for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1.5); ctx.globalAlpha = 1;
+      const fr = Math.floor(t * 12), by = rnd(fr) * H, bh = H * 0.02 + rnd(fr + 5) * H * 0.04; if (rnd(fr + 9) < 0.35 + q * 0.4) { const s = copy(W, H); ctx.drawImage(s, 0, by, W, bh, (rnd(fr + 2) - 0.5) * W * 0.08 * q, by, W, bh); }
+      ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = 'rgba(255,40,80,' + 0.05 * q + ')'; ctx.fillRect(0, 0, W, H); const ty = (t * 80) % (H * 1.4) - H * 0.2; ctx.fillStyle = 'rgba(255,255,255,' + 0.06 * q + ')'; ctx.fillRect(0, ty, W, H * 0.015);
+      ctx.globalCompositeOperation = 'source-over'; ctx.font = 'bold ' + Math.round(W * 0.04) + 'px monospace'; ctx.fillStyle = 'rgba(255,255,255,0.8)'; if (Math.floor(t * 2) % 2 === 0) ctx.fillText('● REC', W * 0.06, H * 0.06); ctx.restore(); }
+    if (P.flare.on) { const q = k('flare'), fx = W * (0.2 + 0.6 * (0.5 + 0.5 * Math.sin(t * 0.5))), fy = H * (0.18 + 0.1 * Math.sin(t * 0.37)); ctx.save(); ctx.globalCompositeOperation = 'screen';
+      const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, W * 0.35); g.addColorStop(0, 'rgba(255,240,200,' + (0.55 * q + 0.1) + ')'); g.addColorStop(0.3, 'rgba(255,170,90,' + 0.25 * q + ')'); g.addColorStop(1, 'rgba(255,120,60,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      const cx = W / 2, cy = H / 2; [[0.3, 0.05, '120,200,255'], [0.55, 0.08, '255,140,200'], [0.8, 0.04, '255,230,140'], [1.15, 0.1, '140,255,200']].forEach(([f, r, c]) => { const x = fx + (cx - fx) * f * 2, y = fy + (cy - fy) * f * 2, gg = ctx.createRadialGradient(x, y, 0, x, y, W * r); gg.addColorStop(0, 'rgba(' + c + ',' + 0.35 * q + ')'); gg.addColorStop(1, 'rgba(' + c + ',0)'); ctx.fillStyle = gg; ctx.fillRect(x - W * r, y - W * r, W * r * 2, W * r * 2); });
+      ctx.restore(); }
+  };
+  window.styleUI.post = function () {
+    const w = el('div'); w.append(el('h3', { textContent: 'Post effects' }), el('div', { className: 'hint', textContent: 'These change the whole picture. They stack with weather, filters and themes. On a slow phone use one or two at a time.' }));
+    LIST.forEach(([id, n]) => { const d = el('div'), b = el('button', { textContent: n }), r = el('input', { type: 'range', min: 5, max: 100, value: postfx[id].i }); const sync = () => b.classList.toggle('on', !!postfx[id].on); b.onclick = () => { postfx[id].on = postfx[id].on ? 0 : 1; sync(); save(); }; r.oninput = () => { postfx[id].i = +r.value; save(); }; sync(); d.append(b, r); w.append(d); });
+    return w;
+  };
+})();
+
+</script>
+<script>
 // ===== Find a song: name + artist, cover art, artist photos and lyrics from free public sources =====
 // Song info + album art: Apple iTunes Search (no key).  Artist photos: Wikipedia / Wikimedia Commons.  Lyrics: LRCLIB (timed lyrics when available).
 (() => {
@@ -3249,6 +3520,7 @@ function scene2(k, p, time, W, H) {
     const font = ($('font').value || '').replace(/'/g, '');
     return { id: 'u' + Date.now().toString(36), name: name || 'My theme', cat: 'mine', ui: Object.assign({}, ui), v: { template: $('template').value, color: $('color').value, accent: $('accent').value, font, tanim, tcase, filt, sty: JSON.parse(JSON.stringify(window.sty)), fxs: JSON.parse(JSON.stringify(window.fxs)), fx: Object.assign({}, fx) } };
   }
+  window.applyThemeById = id => { const t = T.find(x => x.id === id); if (t) applyTheme(t); };
   function applyTheme(t) {
     undo = snapshot('before'); applyUi(t.ui); if (t.cat === 'mine' && t.v) { const v = t.v; applyVideoSaved(v); } else applyVideo(t);
     wr('lyricStudioThemeId', t.id); renderCards(); status('Theme “' + t.name + '” is on. Everything, including the exported video, follows it.');
@@ -3350,13 +3622,14 @@ function scene2(k, p, time, W, H) {
   const PANELS = {
     find: ['🔎', 'Find song', () => [R(styleUI.find())]],
     themes: ['🎭', 'Themes', () => [R(styleUI.themes())]],
+    sounds: ['🔊', 'Sounds', () => [R(styleUI.sounds()), R(styleUI.ai())]],
     audio: ['🎵', 'Audio', () => [addSong, $('song'), tip('Tap the purple music track in the timeline to change volume, fades, and where the song starts and ends.'), ...G('Use only part of the song (seconds)', 'Lyrics earlier / later', 'Music visual')]],
     lyrics: ['📝', 'Lyrics', () => [$('text'), $('load'), $('align'), $('alignStatus'), keyLabel, $('key'), tip('Then use the timeline: tap a lyric clip to move, trim, split or edit it.'), manual]],
     text: ['🔤', 'Text', () => [head('Font'), R(styleUI.fonts()), fontLabel, $('fontFile'), ...G('Letters', 'Text size', 'Text position (or drag the preview)', 'Word timing'), R(styleUI.anim()), R(styleUI.colours())]],
     bg: ['🌄', 'Background', () => [libBtn, tip('Pick from the library, or add your own picture, GIF or video there.'), head('Darkness'), $('dim'), R(styleUI.spotify())]],
     atmo: ['🌧', 'Weather', () => [R(styleUI.atmo())]],
     overlay: ['🖼', 'Overlay', () => [addOvBtn, tip('Put pictures, GIFs or videos on top of the background. After you add one, it opens for editing: size, rotate, opacity, crop, order. Drag it on the preview to place it.')]],
-    fx: ['✨', 'Effects', () => [...G('Effects (tap to switch on or off)', 'Floating emoji')]],
+    fx: ['✨', 'Effects', () => [R(styleUI.post()), ...G('Effects (tap to switch on or off)', 'Floating emoji')]],
     filters: ['🎨', 'Filters', () => [...G('Filter', 'Adjust your pictures and videos')]],
     format: ['▢', 'Format', () => [...G('Video shape', 'Quality'), speedBox, ...G('Your name on the video')]],
     export: ['📤', 'Export', () => [$('go'), $('export'), $('cancel'), bar, $('status'), $('dl'), shareBox]],
