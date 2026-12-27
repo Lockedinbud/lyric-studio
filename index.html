@@ -2150,7 +2150,7 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
 (() => {
   const el = (t, p) => Object.assign(document.createElement(t), p);
   const rdJ = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
-  const DEF = { gran: 'word', exit: 'fade', fm: 'solid', fill2: '#ff4ad8', gdir: 'v', olW: 0, olCol: '#000000', shOn: 1, shCol: '#000000', shBlur: 14, shY: 5, glow: 0, glowCol: '#ff4ad8', box: 0, bold: 'auto', italic: 0, spc: 3, emphMode: 'theme', spTitle: '', spArtist: '', spInact: 'dark', spWords: 0, spStatus: 1, spFont: 0, coverCol: '' };
+  const DEF = { gran: 'word', exit: 'fade', fm: 'solid', fill2: '#ff4ad8', gdir: 'v', olW: 0, olCol: '#000000', shOn: 1, shCol: '#000000', shBlur: 14, shY: 5, glow: 0, glowCol: '#ff4ad8', box: 0, bold: 'auto', italic: 0, spc: 3, emphMode: 'theme', spTitle: '', spArtist: '', spLayout: 'card', bgStyle: 'photo', bgBlur: 14, bgDim: 38, bgFade: 35, spBar: 1, spAct: '#ffffff', photoCol: '', spInact: 'dark', spWords: 1, spStatus: 1, spFont: 0, coverCol: '' };
   window.sty = Object.assign({}, DEF, rdJ('lyricStudioSty', {}));
   const saveSty = () => { try { localStorage.setItem('lyricStudioSty', JSON.stringify(sty)); } catch (e) {} try { saveFx(); save(); } catch (e) {} };
 
@@ -2320,7 +2320,9 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
       ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
     }
   };
-  let coverImg = null;
+  let coverImg = null, photoImg = null;
+  const avgCol = im => { const c = el('canvas'); c.width = c.height = 16; const x = c.getContext('2d'); x.drawImage(im, 0, 0, 16, 16); const d = x.getImageData(0, 0, 16, 16).data; let r = 0, g = 0, b = 0, n = 0; for (let p = 0; p < d.length; p += 4) { const m = (d[p] + d[p + 1] + d[p + 2]) / 3; if (m > 30 && m < 225) { r += d[p]; g += d[p + 1]; b += d[p + 2]; n++; } } if (!n) return ''; const av = [r / n, g / n, b / n], m = (av[0] + av[1] + av[2]) / 3; return '#' + av.map(v => (Math.max(0, Math.min(255, m + (v - m) * 1.5)) * 0.78 | 0).toString(16).padStart(2, '0')).join(''); };
+  window.styleBridge = { setCover(im) { coverImg = im; try { sty.coverCol = avgCol(im) || sty.coverCol; } catch (e) {} saveSty(); }, setPhoto(im) { photoImg = im; try { sty.photoCol = avgCol(im) || ''; } catch (e) {} saveSty(); }, hasCover: () => !!coverImg, hasPhoto: () => !!photoImg, saveSty };
   const fmtT = t => { t = Math.max(0, Math.floor(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
   const rr = (x, y, w, h, r) => { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); };
   const spNames = () => {
@@ -2329,20 +2331,59 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
     return [t || 'Song title', a || (wm && wm.trim()) || 'Artist'];
   };
   const spCache = { key: '', L: null };
+  function spCardBg(W, H, time, th) {
+    const img = (sty.bgStyle === 'cover' ? coverImg : photoImg) || coverImg || photoImg, st = sty.bgStyle;
+    const param = String(th.scene).split(':')[1], baseC = spBase(param);
+    let blurC = null;
+    if (img && st !== 'soft' && st !== 'grey') {
+      const key = img.src + '|' + W + 'x' + H + '|' + sty.bgBlur;
+      if (spCache.bk !== key) {
+        const c = document.createElement('canvas'); c.width = Math.round(W / 4); c.height = Math.round(H / 4);
+        const x = c.getContext('2d'), s2 = Math.max(c.width / img.width, c.height / img.height) * 1.3;
+        if ('filter' in x) x.filter = `blur(${Math.max(0, sty.bgBlur) * c.width / 720}px)`;
+        x.drawImage(img, (c.width - img.width * s2) / 2, (c.height - img.height * s2) / 2, img.width * s2, img.height * s2);
+        spCache.bc = c; spCache.bk = key;
+      }
+      blurC = spCache.bc;
+    }
+    ctx.save();
+    if (st === 'grey') { const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#4a4a4a'); g.addColorStop(1, '#101010'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+    else if (st === 'soft') { const c = hex2(sty.photoCol || sty.coverCol || '#8a6fd0'), g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, rgb(mixC(c, [255, 255, 255], 0.55))); g.addColorStop(1, rgb(mixC(c, [255, 255, 255], 0.12))); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+    else if (blurC) {
+      ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0, 0, W, H);
+      if (st === 'anim') { const z = 1 + 0.08 * (0.5 + 0.5 * Math.sin(time / 6)); ctx.translate(W / 2 + Math.sin(time / 8) * W * 0.03, H / 2 + Math.cos(time / 10) * H * 0.02); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
+      if (st === 'cover' && 'filter' in ctx) ctx.filter = 'saturate(1.5)';
+      if (st === 'neon') ctx.globalAlpha = 0.5;
+      ctx.drawImage(blurC, 0, 0, W, H); ctx.filter = 'none'; ctx.globalAlpha = 1;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    } else { ctx.restore(); return false; }
+    if (st === 'neon' || st === 'anim') {
+      ctx.globalCompositeOperation = st === 'neon' ? 'screen' : 'soft-light';
+      [['#ff2bd6', 0], ['#00b3ff', 2.2]].forEach(([c, o]) => { const x = W * (0.5 + 0.4 * Math.sin(time / 5 + o)), y = H * (0.45 + 0.35 * Math.cos(time / 7 + o)), r = H * 0.55, g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, c + (st === 'neon' ? '99' : '66')); g.addColorStop(1, c + '00'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); });
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    const dim = st === 'cine' ? Math.max(sty.bgDim, 68) : st === 'neon' ? Math.max(sty.bgDim, 35) : sty.bgDim;
+    if (st !== 'soft' && st !== 'grey') { ctx.fillStyle = `rgba(14,14,14,${dim / 100})`; ctx.fillRect(0, 0, W, H); ctx.fillStyle = `rgba(120,120,120,${(st === 'cine' || st === 'neon') ? 0 : sty.bgFade / 100 * 0.55})`; ctx.fillRect(0, 0, W, H); }
+    if (st === 'cine') { const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, H * 0.8); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.65)'); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H); }
+    ctx.restore(); return true;
+  }
   window.spotifyDraw = function (timed, i, tl, time, W, H, th) {
     if (!isSp(th)) return false;
     const colW = Math.min(W, H * 0.5625), x0 = (W - colW) / 2, u = Math.min(colW / 390, H / 693.3), cw = colW;
     const fam = sty.spFont ? (customFont || $('font').value) : "Figtree, 'Plus Jakarta Sans', Montserrat, 'Helvetica Neue', Arial, sans-serif";
+    const card0 = sty.spLayout !== 'player', hadBg = card0 && spCardBg(W, H, time, th);
     ctx.save();
-    if (W > colW + 2) { ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(0, 0, x0, H); ctx.fillRect(x0 + colW, 0, W - x0 - colW, H); }
+    if (W > colW + 2 && !hadBg) { ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(0, 0, x0, H); ctx.fillRect(x0 + colW, 0, W - x0 - colW, H); }
     ctx.beginPath(); ctx.rect(x0, 0, colW, H); ctx.clip();
     ctx.translate(x0, 0);
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
     ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     const WH = [255, 255, 255];
     // lyrics
-    const fs = 29 * u, lineH = fs * 1.2, gap = fs * 0.62, padX = 28 * u, maxW = cw - 2 * padX;
-    const areaTop = 112 * u, areaBot = 496 * u, anchor = areaTop + (areaBot - areaTop) * 0.2;
+    const card = sty.spLayout !== 'player';
+    if (card && !hadBg) { ctx.fillStyle = 'rgba(105,105,105,.55)'; ctx.fillRect(0, 0, cw, H); }
+    const fs = (card ? 34 : 29) * u, lineH = fs * 1.2, gap = fs * 0.62, padX = 28 * u, maxW = cw - 2 * padX;
+    const areaTop = (card ? 150 : 112) * u, areaBot = (card ? 655 : 496) * u, anchor = areaTop + (areaBot - areaTop) * (card ? 0.16 : 0.2);
     ctx.font = `bold ${fs}px ${fam}`;
     const texts = timed.map(l => tcase === 'upper' ? l.text.toUpperCase() : tcase === 'lower' ? l.text.toLowerCase() : l.text);
     const key = ctx.font + '|' + maxW + '|' + texts.join('\n');
@@ -2360,20 +2401,25 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
       const e1 = clamp01((tl - (i >= 0 ? timed[i].t : 0)) / 0.6), pe = x => x * x * (3 - 2 * x), ee = pe(e1);
       const pos = i < 0 ? LL[0].top : i === 0 ? LL[0].top : LL[i - 1].top + (LL[i].top - LL[i - 1].top) * ee;
       const act = i >= 0 ? pe(clamp01((tl - timed[i].t) / 0.3)) : 0;
-      const inact = sty.spInact === 'light' ? [255, 255, 255, 0.42] : [0, 0, 0, 0.4];
+      const inact = card || sty.spInact === 'light' ? [255, 255, 255, card ? 0.55 : 0.42] : [0, 0, 0, 0.4];
       ctx.save(); ctx.beginPath(); ctx.rect(0, areaTop - 20 * u, cw, areaBot - areaTop + 40 * u); ctx.clip();
       LL.forEach((o, idx) => {
         const top = anchor + (o.top - pos);
         if (top > areaBot + 10 * u || top + o.h < areaTop - 10 * u) return;
         const f = idx === i ? act : idx === i - 1 ? 1 - act : 0, cy = top + o.h / 2;
         const edge = clamp01((top + o.h * 0.5 - areaTop) / (46 * u)) * clamp01((areaBot - top - o.h * 0.5) / (46 * u));
-        const col = [inact[0] + (255 - inact[0]) * f, inact[1] + (255 - inact[1]) * f, inact[2] + (255 - inact[2]) * f], al = inact[3] + (1 - inact[3]) * f;
-        const wt = idx === i && sty.spWords && timed[idx].wt && timed[idx].wt.length === texts[idx].split(/\s+/).filter(Boolean).length ? timed[idx].wt : null;
+        const AC = hex2(sty.spAct || '#ffffff'), col = [inact[0] + (AC[0] - inact[0]) * f, inact[1] + (AC[1] - inact[1]) * f, inact[2] + (AC[2] - inact[2]) * f], al = inact[3] + (1 - inact[3]) * f;
+        let wt = null;
+        if (idx === i && sty.spWords) {
+          const nw = texts[idx].split(/\s+/).filter(Boolean).length, ln = timed[idx];
+          if (ln.wt && ln.wt.length === nw) wt = ln.wt;
+          else { const dl = Math.max(0.8, Math.min((timed[idx + 1] ? timed[idx + 1].t : ln.t + 4) - ln.t, 8)); wt = Array.from({ length: nw }, (_, j) => ln.t + 0.05 + (j / nw) * dl * 0.85); }
+        }
         o.rows.forEach((row, r) => {
           const ry = top + r * lineH + lineH / 2;
           row.forEach(wd => {
             let a2 = al, c2 = col;
-            if (wt) { const s = clamp01((tl - wt[wd.j] + 0.02) / 0.15); c2 = mixC([255, 255, 255], [255, 255, 255], 1); a2 = (0.55 + 0.45 * s); }
+            if (wt) { const s = clamp01((tl - wt[wd.j] + 0.02) / 0.15); a2 = 0.5 + 0.5 * s; }
             ctx.fillStyle = rgb(c2, a2 * edge); ctx.fillText(wd.wd, padX + wd.x, ry);
           });
         });
@@ -2382,15 +2428,30 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
     }
     // header
     ctx.save(); ctx.strokeStyle = '#fff'; ctx.fillStyle = '#fff'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.lineWidth = 2.4 * u; ctx.beginPath(); ctx.moveTo(18 * u, 60 * u); ctx.lineTo(27 * u, 69 * u); ctx.lineTo(36 * u, 60 * u); ctx.stroke();
-    const [title, artist] = spNames(); let tx = 56 * u;
-    if (coverImg) {
-      const s = Math.min(coverImg.width, coverImg.height), cs = 44 * u;
-      ctx.save(); rr(tx, 46 * u, cs, cs, 6 * u); ctx.clip(); ctx.drawImage(coverImg, (coverImg.width - s) / 2, (coverImg.height - s) / 2, s, s, tx, 46 * u, cs, cs); ctx.restore(); tx += cs + 12 * u;
+    const [title, artist] = spNames();
+    const cover = (x, y, cs) => {
+      ctx.save(); rr(x, y, cs, cs, 7 * u); ctx.clip();
+      if (coverImg) { const m = Math.min(coverImg.width, coverImg.height); ctx.drawImage(coverImg, (coverImg.width - m) / 2, (coverImg.height - m) / 2, m, m, x, y, cs, cs); }
+      else { const g = ctx.createLinearGradient(x, y, x + cs, y + cs); g.addColorStop(0, '#f5c542'); g.addColorStop(1, '#4a7bd8'); ctx.fillStyle = g; ctx.fillRect(x, y, cs, cs); ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.font = `${cs * 0.55}px sans-serif`; ctx.textAlign = 'center'; ctx.fillText('♪', x + cs / 2, y + cs / 2 + 2 * u); ctx.textAlign = 'left'; }
+      ctx.restore();
+    };
+    if (card) {
+      cover(28 * u, 52 * u, 58 * u); const hx = 100 * u;
+      ctx.fillStyle = '#fff'; ctx.font = `bold ${19 * u}px ${fam}`; ctx.fillText(title, hx, 70 * u, cw - hx - 150 * u);
+      ctx.font = `${16.5 * u}px ${fam}`; ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText(artist, hx, 95 * u, cw - hx - 150 * u);
+      ctx.fillStyle = 'rgba(255,255,255,.3)'; [cw - 92 * u, cw - 42 * u].forEach(bx2 => { ctx.beginPath(); ctx.arc(bx2, 82 * u, 21 * u, 0, 7); ctx.fill(); });
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * u; ctx.beginPath();
+      for (let p = 0; p < 10; p++) { const r = p % 2 ? 4.8 * u : 10.5 * u, a = -Math.PI / 2 + p * Math.PI / 5, px = cw - 92 * u + Math.cos(a) * r, py = 82 * u + 1 * u + Math.sin(a) * r; p ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
+      ctx.closePath(); ctx.stroke();
+      ctx.fillStyle = '#fff'; for (let d = -1; d <= 1; d++) { ctx.beginPath(); ctx.arc(cw - 42 * u, 82 * u + d * 7.5 * u, 2.3 * u, 0, 7); ctx.fill(); }
+    } else {
+      ctx.lineWidth = 2.4 * u; ctx.beginPath(); ctx.moveTo(18 * u, 60 * u); ctx.lineTo(27 * u, 69 * u); ctx.lineTo(36 * u, 60 * u); ctx.stroke();
+      let tx = 56 * u;
+      if (coverImg) { cover(tx, 46 * u, 44 * u); tx += 56 * u; }
+      ctx.font = `bold ${16 * u}px ${fam}`; ctx.fillText(title, tx, 59 * u, cw - tx - 60 * u);
+      ctx.font = `${13.5 * u}px ${fam}`; ctx.fillStyle = 'rgba(255,255,255,.72)'; ctx.fillText(artist, tx, 79 * u, cw - tx - 60 * u);
+      ctx.fillStyle = '#fff'; for (let d = 0; d < 3; d++) { ctx.beginPath(); ctx.arc(cw - 36 * u + d * 8 * u, 69 * u, 2.1 * u, 0, 7); ctx.fill(); }
     }
-    ctx.font = `bold ${16 * u}px ${fam}`; ctx.fillText(title, tx, 59 * u, cw - tx - 60 * u);
-    ctx.font = `${13.5 * u}px ${fam}`; ctx.fillStyle = 'rgba(255,255,255,.72)'; ctx.fillText(artist, tx, 79 * u, cw - tx - 60 * u);
-    ctx.fillStyle = '#fff'; for (let d = 0; d < 3; d++) { ctx.beginPath(); ctx.arc(cw - 36 * u + d * 8 * u, 69 * u, 2.1 * u, 0, 7); ctx.fill(); }
     ctx.restore();
     // status bar
     if (sty.spStatus) {
@@ -2399,6 +2460,22 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6 * u; ctx.lineCap = 'round'; for (let a = 1; a <= 3; a++) { ctx.beginPath(); ctx.arc(cw - 66 * u, 24 * u, a * 3.1 * u, -2.3, -0.84); ctx.stroke(); }
       ctx.globalAlpha = 0.45; rr(cw - 50 * u, 12 * u, 24 * u, 11.5 * u, 3.4 * u); ctx.stroke(); ctx.globalAlpha = 1; rr(cw - 48.4 * u, 13.6 * u, 18 * u, 8.3 * u, 2 * u); ctx.fill(); ctx.globalAlpha = 0.5; ctx.fillRect(cw - 25 * u, 15.7 * u, 1.8 * u, 4.2 * u);
       ctx.restore();
+    }
+    if (card) {
+      const t0c = exporting ? exportStart : 0; let t1c = exporting ? exportEnd : au.duration; if (!isFinite(t1c) || t1c <= t0c) t1c = t0c + 180;
+      const curc = Math.max(t0c, Math.min(t1c, time)), prc = (curc - t0c) / (t1c - t0c);
+      // little playing bars next to the artist name
+      ctx.font = `${16.5 * u}px ${fam}`; const ax = 100 * u + Math.min(ctx.measureText(artist).width, cw - 250 * u) + 12 * u, en = typeof energyAt === 'function' ? energyAt(time) : 0.5;
+      ctx.fillStyle = 'rgba(255,255,255,.85)';
+      for (let q = 0; q < 3; q++) { const hh = (4 + 9 * Math.abs(Math.sin(time * (3.1 + q * 1.3) + q * 2)) * (0.45 + 0.55 * Math.min(1, en * 1.4))) * u; ctx.fillRect(ax + q * 5 * u, 95 * u + 6 * u - hh, 3 * u, hh); }
+      if (sty.spBar) {
+        const bx2 = 28 * u, bw2 = cw - 56 * u, by2 = 668 * u;
+        ctx.fillStyle = 'rgba(255,255,255,.28)'; rr(bx2, by2 - 1.5 * u, bw2, 3 * u, 1.5 * u); ctx.fill();
+        ctx.fillStyle = '#fff'; rr(bx2, by2 - 1.5 * u, Math.max(3 * u, bw2 * prc), 3 * u, 1.5 * u); ctx.fill();
+        ctx.beginPath(); ctx.arc(bx2 + bw2 * prc, by2, 5 * u, 0, 7); ctx.fill();
+        ctx.font = `${10.5 * u}px ${fam}`; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.textAlign = 'left'; ctx.fillText(fmtT(curc - t0c), bx2, by2 + 14 * u); ctx.textAlign = 'right'; ctx.fillText('-' + fmtT(t1c - curc), bx2 + bw2, by2 + 14 * u); ctx.textAlign = 'left';
+      }
+      ctx.restore(); return true;
     }
     // progress
     const t0 = exporting ? exportStart : 0; let t1 = exporting ? exportEnd : au.duration; if (!isFinite(t1) || t1 <= t0) t1 = t0 + 180;
@@ -2544,8 +2621,14 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
     const vertical = el('button', { textContent: '📱 Make the video vertical (9:16)' }); vertical.onclick = () => { $('fmt').value = '9:16'; try { setPreviewSize(); } catch (e) {} saveSty(); };
     const sp = el('div'); sp.append(
       el('div', { className: 'hint', textContent: 'Pick a "Spotify" background in the library (Background → library → Spotify) and the whole screen turns into a Spotify lyrics view: moving lyrics, progress bar and player buttons.' }),
+      mkChips([['card', 'Lyrics card (like Reels)'], ['player', 'Full player screen']], id => sty.spLayout === id, id => sty.spLayout = id, 2),
       el('label', { textContent: 'Song title shown at the top' }), ti, el('label', { textContent: 'Artist' }), ar,
       el('label', { textContent: 'Cover picture (optional, shows at the top and can colour the screen)' }), cov,
+      el('label', { textContent: 'Background look (needs a picture from the Find tab or a cover picture)' }),
+      mkChips([['photo', 'Blurred photo'], ['cine', 'Dark cinematic'], ['cover', 'Album colours'], ['neon', 'Neon'], ['soft', 'Soft gradient'], ['anim', 'Animated'], ['grey', 'Grey / black']], id => sty.bgStyle === id, id => sty.bgStyle = id, 3),
+      slider('Photo blur', 'bgBlur', 0, 50), slider('Darkness', 'bgDim', 0, 90), slider('Faded look', 'bgFade', 0, 100),
+      el('label', { textContent: 'Lyric colour (the line being sung)' }), (() => { const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:6px 0'; PALETTE.forEach(c => { const b = el('button'); b.style.cssText = `height:34px;margin:0;border-radius:50%;background:${c};border:2px solid #444`; b.onclick = () => { sty.spAct = c; saveSty(); }; g.append(b); }); return g; })(),
+      mkChips([[1, 'Progress bar on'], [0, 'Progress bar off']], id => !!sty.spBar === !!id, id => sty.spBar = id, 2),
       mkChips([['dark', 'Dim lines: dark'], ['light', 'Dim lines: light']], id => sty.spInact === id, id => sty.spInact = id, 2),
       mkChips([[0, 'Highlight whole line'], [1, 'Highlight word by word']], id => !!sty.spWords === !!id, id => sty.spWords = id, 2),
       mkChips([[1, 'Phone status bar on'], [0, 'Status bar off']], id => !!sty.spStatus === !!id, id => sty.spStatus = id, 2),
@@ -2554,6 +2637,173 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
   }
 
   window.styleUI = { fonts: fontsUI, anim: animUI, colours: colourUI, spotify: spotifyUI };
+})();
+
+</script>
+<script>
+// ===== Find a song: name + artist, cover art, artist photos and lyrics from free public sources =====
+// Song info + album art: Apple iTunes Search (no key).  Artist photos: Wikipedia / Wikimedia Commons.  Lyrics: LRCLIB (timed lyrics when available).
+(() => {
+  const el = (t, p) => Object.assign(document.createElement(t), p);
+  const enc = encodeURIComponent, bust = u => u + (u.includes('?') ? '&' : '?') + '_=' + Date.now().toString(36);
+  const nz = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const jsonp = url => new Promise((res, rej) => {
+    const cb = '_lsj' + Math.random().toString(36).slice(2), sc = document.createElement('script');
+    const done = () => { sc.remove(); try { delete window[cb]; } catch (e) { window[cb] = undefined; } };
+    window[cb] = d => { done(); res(d); }; sc.onerror = () => { done(); rej(new Error('network')); };
+    sc.src = url + '&callback=' + cb; document.head.append(sc); setTimeout(() => { done(); rej(new Error('timeout')); }, 12000);
+  });
+  const getJson = async (url, allowJsonp) => {
+    try { const r = await fetch(bust(url)); if (!r.ok) throw new Error('http ' + r.status); return await r.json(); }
+    catch (e) { if (allowJsonp) return jsonp(url); throw e; }
+  };
+  const tryLoad = u => new Promise((res, rej) => {
+    const im = new Image(); im.crossOrigin = 'anonymous';
+    im.onload = () => { try { const c = document.createElement('canvas'); c.width = c.height = 2; const x = c.getContext('2d'); x.drawImage(im, 0, 0, 2, 2); x.getImageData(0, 0, 1, 1); res(im); } catch (e) { rej(e); } };
+    im.onerror = () => rej(new Error('image')); im.src = u;
+  });
+  // a picture is only usable for the video if the browser lets us read it back (otherwise export fails); fall back to a free image relay
+  async function loadImg(u) {
+    try { return await tryLoad(u); }
+    catch (e) { return await tryLoad('https://images.weserv.nl/?url=' + enc(u.replace(/^https?:\/\//, '')) + '&w=1000&output=jpg'); }
+  }
+  const big = u => String(u || '').replace(/\d+x\d+(bb|-\d+)?\.(jpg|png)/, '1000x1000bb.jpg');
+
+  async function searchSongs(q) {
+    const term = q.replace(/\s[-–—]\s/g, ' ');
+    const d = await getJson(`https://itunes.apple.com/search?term=${enc(term)}&media=music&entity=song&limit=10`, true);
+    const seen = new Set(), out = [];
+    (d.results || []).filter(r => r.kind === 'song' || r.trackName).forEach(r => { const k = nz(r.trackName) + '|' + nz(r.artistName); if (!seen.has(k)) { seen.add(k); out.push(r); } });
+    return out.slice(0, 6);
+  }
+  async function getLyrics(song) {
+    const t = song.trackName.replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/\s-\s.*$/, '').trim(), a = song.artistName.split(/,|&|\sfeat\.?|\sft\.?/i)[0].trim(), dur = (song.trackTimeMillis || 0) / 1000;
+    let list = [];
+    for (const u of [`https://lrclib.net/api/search?track_name=${enc(t)}&artist_name=${enc(a)}`, `https://lrclib.net/api/search?q=${enc(t + ' ' + a)}`]) {
+      try { list = (await getJson(u)).filter(x => !x.instrumental && (x.syncedLyrics || x.plainLyrics)); } catch (e) { list = []; }
+      if (list.length) break;
+    }
+    if (!list.length) return null;
+    const score = x => (x.syncedLyrics ? 0 : 100) + (dur && x.duration ? Math.abs(x.duration - dur) : 20) + (nz(x.artistName).includes(nz(a).split(' ')[0]) ? 0 : 50);
+    list.sort((x, y) => score(x) - score(y));
+    return list[0];
+  }
+  function parseLrc(lrc) {
+    const rows = [];
+    String(lrc).split('\n').forEach(r => { const m = [...r.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)], tx = r.replace(/\[[^\]]*\]/g, '').trim(); m.forEach(x => rows.push({ t: +x[1] * 60 + +x[2], text: tx })); });
+    rows.sort((a, b) => a.t - b.t);
+    const out = [];
+    rows.forEach((r, i) => { if (!r.text) return; const nx = rows[i + 1]; out.push({ t: r.t, text: r.text, end: nx ? Math.min(nx.t, r.t + 9) : r.t + 5 }); });
+    return out;
+  }
+  async function getPictures(song) {
+    const artist = song.artistName.split(/,|&|\sfeat\.?|\sft\.?/i)[0].trim(), toks = nz(artist).split(' ').filter(w => w.length > 1), out = [], seen = new Set();
+    const add = (url, label, kind) => { if (url && !seen.has(url)) { seen.add(url); out.push({ url, label, kind }); } };
+    const jobs = [];
+    jobs.push((async () => { // Wikipedia: the artist's main photo
+      const s = await getJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${enc(artist + ' musician')}&srlimit=2&format=json&origin=*`);
+      for (const hit of (s.query && s.query.search) || []) {
+        if (!toks.length || !toks.some(w => nz(hit.title).includes(w))) continue;
+        const d = await getJson(`https://en.wikipedia.org/w/api.php?action=query&titles=${enc(hit.title)}&prop=pageimages&piprop=thumbnail&pithumbsize=960&format=json&origin=*`);
+        const pg = Object.values((d.query && d.query.pages) || {})[0]; if (pg && pg.thumbnail) { add(pg.thumbnail.source, 'Artist photo', 'artist'); break; }
+      }
+    })().catch(() => {}));
+    jobs.push((async () => { // Wikimedia Commons: more photos of the artist
+      const d = await getJson(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${enc(artist)}&gsrnamespace=6&gsrlimit=24&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=960&format=json&origin=*`);
+      const pages = Object.values((d.query && d.query.pages) || {}).filter(p => { const ii = p.imageinfo && p.imageinfo[0]; return ii && /jpeg|png/.test(ii.mime) && ii.width >= 700 && ii.height >= 500; }).sort((a, b) => a.index - b.index);
+      const all = pages.filter(p => toks.every(w => nz(p.title).includes(w))), some = pages.filter(p => !all.includes(p) && toks[0] && nz(p.title).includes(toks[0]));
+      [...all, ...some].slice(0, 10).forEach(p => add(p.imageinfo[0].thumburl || p.imageinfo[0].url, 'Photo', 'artist'));
+    })().catch(() => {}));
+    jobs.push((async () => { // album covers by the same artist
+      const d = await getJson(`https://itunes.apple.com/search?term=${enc(artist)}&media=music&entity=album&limit=8`, true);
+      (d.results || []).filter(r => nz(r.artistName).includes(toks[0] || '')).slice(0, 6).forEach(r => add(big(r.artworkUrl100), 'Album cover', 'album'));
+    })().catch(() => {}));
+    await Promise.all(jobs);
+    const mine = big(song.artworkUrl100); out.unshift({ url: mine, label: 'This song\'s cover', kind: 'cover' }); seen.add(mine);
+    return out;
+  }
+
+  // ---------- panel ----------
+  const cache = {};
+  window.styleUI.find = function () {
+    if (cache.ui) return cache.ui;
+    const wrap = el('div'), q = el('input', { type: 'text', placeholder: 'Song and artist, e.g. Girls Are The Same - Juice WRLD' }), go = el('button', { textContent: '🔎 Find song, pictures and lyrics' });
+    const status = el('div', { className: 'hint' }), songsBox = el('div'), picsBox = el('div'), lyrBox = el('div');
+    const stat = t => { status.textContent = t; };
+    q.enterKeyHint = 'search'; q.value = localStorage.getItem('lyricStudioLastQ') || '';
+    let cur = null, pics = [], chosen = -1, busy = 0;
+    const need = el('div', { className: 'hint', textContent: 'Tip: you still need to choose your own song file in the Audio tab. The app cannot download songs. Lyrics, cover and pictures are found for you.' });
+
+    function autoSetup() {
+      $('fmt').value = '9:16'; try { setPreviewSize(); } catch (e) {}
+      if (!String($('template').value).startsWith('sp-')) $('template').value = 'sp-slate';
+      bg = null; slides = []; try { $('bg').value = ''; } catch (e) {}
+      sty.spLayout = 'card'; styleBridge.saveSty();
+    }
+    async function usePicture(i, silent) {
+      const p = pics[i]; if (!p) return; const my = ++busy;
+      if (!silent) stat('Loading picture…');
+      try {
+        const im = await loadImg(p.url); if (my !== busy) return;
+        styleBridge.setPhoto(im); chosen = i; renderPics(); stat(silent ? status.textContent : 'Background picture set.');
+      } catch (e) { if (!silent) stat('That picture could not be loaded. Try another one.'); }
+    }
+    function renderPics() {
+      picsBox.textContent = '';
+      if (!pics.length) return;
+      picsBox.append(el('h3', { textContent: 'Background pictures (tap to change)' }));
+      const g = el('div', { className: 'grid' });
+      pics.forEach((p, i) => {
+        const b = el('button'); b.style.cssText = 'padding:0;height:96px;overflow:hidden;position:relative';
+        const im = el('img', { src: p.url, alt: p.label, loading: 'lazy' }); im.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block';
+        im.onerror = () => { b.style.display = 'none'; };
+        const tag = el('span', { textContent: p.label }); tag.style.cssText = 'position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.6);font-size:10px;padding:2px';
+        b.append(im, tag); if (i === chosen) b.className = 'on'; b.onclick = () => usePicture(i); g.append(b);
+      });
+      picsBox.append(g);
+    }
+    async function pick(song) {
+      cur = song; q.value = q.value || (song.trackName + ' - ' + song.artistName);
+      sty.spTitle = song.trackName; sty.spArtist = song.artistName; autoSetup();
+      stat('Found “' + song.trackName + '” by ' + song.artistName + '. Getting cover, pictures and lyrics…');
+      lyrBox.textContent = ''; picsBox.textContent = ''; pics = []; chosen = -1;
+      const cover = loadImg(big(song.artworkUrl100)).then(im => styleBridge.setCover(im)).catch(() => {});
+      const lyr = getLyrics(song).catch(() => null), pp = getPictures(song).catch(() => []);
+      const [, l, pl] = await Promise.all([cover, lyr, pp]);
+      pics = pl; renderPics();
+      if (pics.length) { const best = pics.findIndex(p => p.kind === 'artist'); await usePicture(best >= 0 ? best : 0, true); }
+      let msg = '';
+      if (l && l.syncedLyrics) {
+        const ls = parseLrc(l.syncedLyrics);
+        if (ls.length) { lines = ls; next = 0; $('text').value = l.syncedLyrics; showLines(); save(); msg = '✅ Timed lyrics found (' + ls.length + ' lines).'; }
+      } else if (l && l.plainLyrics) {
+        $('text').value = l.plainLyrics; lines = l.plainLyrics.split('\n').map(x => x.trim()).filter(Boolean).map(text => ({ t: null, text })); showLines(); save();
+        msg = '⚠️ Only plain lyrics were found. Open the Lyrics tab and press the AI timing button after you choose your song.';
+      } else msg = '⚠️ No lyrics found online. Paste them in the Lyrics tab.';
+      const hasSong = !!($('song').files[0] || (typeof songFile !== 'undefined' && songFile));
+      stat((chosen >= 0 ? '✅ Picture set. ' : '⚠️ No picture found. ') + msg + (hasSong ? '' : ' Now choose your song file in the Audio tab.') + ' Lyrics are checked against the studio version; if the timing is a little off, use the AI timing button in Lyrics.');
+      lyrBox.textContent = ''; if (lines.length) lyrBox.append(el('div', { className: 'hint', textContent: 'First line: ' + (lines.find(x => x.text) || {}).text }));
+    }
+    async function run() {
+      const text = q.value.trim(); if (text.length < 2) return stat('Type a song name first.');
+      try { localStorage.setItem('lyricStudioLastQ', text); } catch (e) {}
+      go.disabled = true; songsBox.textContent = ''; stat('Searching for the song…');
+      try {
+        const res = await searchSongs(text);
+        if (!res.length) { stat('No song found. Check the spelling, or add the artist name.'); return; }
+        if (res.length > 1) {
+          songsBox.append(el('h3', { textContent: 'Not the right song? Tap another' }));
+          res.forEach(r => { const b = el('button', { textContent: r.trackName + ' — ' + r.artistName + (r.collectionName ? ' (' + r.collectionName + ')' : '') }); b.style.cssText = 'text-align:left;font-size:13px;padding:9px;margin:4px 0'; b.onclick = () => pick(r); songsBox.append(b); });
+        }
+        await pick(res[0]);
+      } catch (e) { stat('Could not reach the internet sources (' + (e.message || 'error') + '). Check your connection and try again.'); }
+      finally { go.disabled = false; }
+    }
+    go.onclick = run; q.onkeydown = e => { if (e.key === 'Enter') run(); };
+    const pickSong = el('button', { textContent: '🎵 Choose my song file' }); pickSong.onclick = () => $('song').click();
+    wrap.append(el('h3', { textContent: 'Type the song, the app does the rest' }), q, go, status, songsBox, picsBox, lyrBox, need, pickSong);
+    return (cache.ui = wrap);
+  };
 })();
 
 </script>
@@ -2588,6 +2838,7 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
 
   const R = x => { if (x && x.refresh) x.refresh(); return x; };
   const PANELS = {
+    find: ['🔎', 'Find song', () => [R(styleUI.find())]],
     audio: ['🎵', 'Audio', () => [addSong, $('song'), tip('Tap the purple music track in the timeline to change volume, fades, and where the song starts and ends.'), ...G('Use only part of the song (seconds)', 'Lyrics earlier / later', 'Music visual')]],
     lyrics: ['📝', 'Lyrics', () => [$('text'), $('load'), $('align'), $('alignStatus'), keyLabel, $('key'), tip('Then use the timeline: tap a lyric clip to move, trim, split or edit it.'), manual]],
     text: ['🔤', 'Text', () => [head('Font'), R(styleUI.fonts()), fontLabel, $('fontFile'), ...G('Letters', 'Text size', 'Text position (or drag the preview)', 'Word timing'), R(styleUI.anim()), R(styleUI.colours())]],
