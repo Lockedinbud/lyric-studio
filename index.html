@@ -3696,6 +3696,11 @@ function scene2(k, p, time, W, H) {
     watermark: a => { if (a.remove) { wm = ''; window.wmMove = false; return 'Watermark removed'; } if (a.text != null) wm = String(a.text).slice(0, 40); if (a.move != null) { window.wmMove = !!a.move; } wr('lyricStudioWmMove', window.wmMove); return 'Watermark ' + (wm ? '“' + wm + '”' : '(none yet — type your name in Format → “Your name on the video”)') + (window.wmMove ? ', moving around the screen' : ''); },
     emoji: a => { emoji = a.value || ''; return 'Floating emoji → ' + (emoji || 'off'); },
     musicVisual: a => { if (!['off', 'bars', 'mirror', 'circle', 'wave'].includes(a.value)) throw new Error('unknown music visual'); vis = a.value; return 'Music visual → ' + a.value; },
+    applyReference: () => { const p = window.refProfile; if (!p) throw new Error('load a reference link first (AI → Reference)'); return applyProfile(p); },
+    short: () => { const L = 30, r = windowsFor(L); $('fmt').value = '9:16'; setPreviewSize(); if (r.list && r.list[0]) { trim.a = +r.list[0].s.toFixed(2); trim.b = +r.list[0].e.toFixed(2); return 'YouTube Short: 9:16, best 30 s part ' + fmt(trim.a) + ' → ' + fmt(trim.b); } return 'YouTube Short: 9:16' + (r.err ? ' (' + r.err + ')' : ', the whole song is short enough'); },
+    syncLyrics: () => { if (!lines.length || !lines.some(l => l.text)) throw new Error('there are no lyrics yet (Song → Search finds them from the song name)'); if (!$('au').src) throw new Error('choose the song file first (Song → Song file)'); const b = $('align'); if (!b) throw new Error('timing button not found'); setTimeout(() => b.click(), 50); return 'Started AI lyric timing (needs your Groq key; watch the status in Song → Lyrics)'; },
+    restyle: () => { const an = ANIMS.filter(a => a !== tanim); tanim = an[Math.floor(Math.random() * an.length)]; const h = Math.floor(Math.random() * 360); $('accent').value = hsl(h, 0.9, 0.6); sty.glowCol = $('accent').value; $('color').value = hsl((h + 30) % 360, 0.9, 0.9); return 'New colours and animation (' + tanim + ')'; },
+    randomBackground: () => { const o = [...$('template').options].filter(x => x.value !== $('template').value); const c = o[Math.floor(Math.random() * o.length)]; $('template').value = c.value; return 'Background scene → ' + c.textContent; },
     undo: () => { const l = undo(); if (!l) throw new Error('nothing to undo'); return 'Undid: ' + l; },
     redo: () => { const l = redoIt(); if (!l) throw new Error('nothing to redo'); return 'Redid: ' + l; }
   };
@@ -3710,6 +3715,11 @@ function scene2(k, p, time, W, H) {
     for (let c of clauses) {
       c = c.trim(); let hit = false; const push = a => { out.push(a); hit = true; };
       const un = UNSUPPORTED.find(([r]) => r.test(c)); if (un) { note.push(un[1]); continue; }
+      if (/(recreate|same (editing )?style|exact (editing )?style|look like (this|the)|copy (the )?(style|look)|match (this|the) (video|reference|style))/.test(c)) push({ do: 'applyReference' });
+      if (/(youtube )?shorts?\b/.test(c) && /(turn|make|into|convert)/.test(c)) push({ do: 'short' });
+      if (/(synchroni[sz]e|sync|time)d? .*lyrics|lyrics .*(sync|synchroni[sz]ed|timed)/.test(c)) push({ do: 'syncLyrics' });
+      if (/(change|new|different) (the )?(colou?rs?|animations?)/.test(c)) push({ do: 'restyle' });
+      if (/(change|replace|different|new|swap) (the )?background/.test(c)) push({ do: 'randomBackground' });
       if (/^(undo|go back)\b/.test(c)) push({ do: 'undo' }); else if (/^redo\b/.test(c)) push({ do: 'redo' });
       if (/watermark|logo|my name/.test(c)) { if (/remov|delet|hide|no /.test(c)) push({ do: 'watermark', remove: true }); else if (/mov|animat|float|bounc/.test(c)) push({ do: 'watermark', move: true }); else if (/stop|still|fix/.test(c)) push({ do: 'watermark', move: false }); const m = c.match(/watermark (?:to|as|saying|text|:)?\s*['"]?([^'"]+)$/); if (m && !hit) push({ do: 'watermark', text: m[1].trim() }); }
       if (/intro/.test(c) && /remov|cut|skip|trim|delet/.test(c)) push({ do: 'removeIntro' });
@@ -3725,7 +3735,8 @@ function scene2(k, p, time, W, H) {
         if (/(smaller|small|tiny|reduce)/.test(c) && !/font/.test(c)) push({ do: 'textSize', delta: -2 }); else if (/(bigger|larger|large|huge|increase)/.test(c) && !/font/.test(c)) push({ do: 'textSize', delta: 2 });
         if (false) {} else if (/\btop\b/.test(c)) push({ do: 'textPosition', value: 'top' }); else if (/(bottom|lower)/.test(c)) push({ do: 'textPosition', value: 'bottom' });
       }
-      if (/font|typeface|lettering/.test(c) || /\bfont\b/.test(c)) { const nm = (window.FONTS || []).map(f => f.n).sort((a, b) => b.length - a.length).find(n => c.includes(n.toLowerCase())); if (nm) push({ do: 'font', value: nm }); else { const k = Object.keys(CAT).find(k => c.includes(k)); if (k) push({ do: 'font', category: CAT[k] }); } }
+      if (/(replace|change|swap|new|different) (the )?font$/.test(c) && !hit) push({ do: 'font', category: ['bold', 'hand', 'retro', 'future', 'minimal', 'aesthetic'][Math.floor(Math.random() * 6)] });
+      else if (/font|typeface|lettering/.test(c) || /\bfont\b/.test(c)) { const nm = (window.FONTS || []).map(f => f.n).sort((a, b) => b.length - a.length).find(n => c.includes(n.toLowerCase())); if (nm) push({ do: 'font', value: nm }); else { const k = Object.keys(CAT).find(k => c.includes(k)); if (k) push({ do: 'font', category: CAT[k] }); } }
       if (/(text|lyrics?|words?) (colou?r )?(to |in |into |as )?([a-z ]+)$/.test(c) || /make (?:the )?(?:text|lyrics?|words?) ([a-z ]+)$/.test(c)) { const m2 = c.match(/(?:text|lyrics?|words?)(?: colou?r)?(?: to| in| into| as)? ([a-z ]+)$/); if (m2) { const k = Object.keys(COLORS).sort((a, b) => b.length - a.length).find(k => m2[1].includes(k)); if (k) push({ do: 'textColor', value: k }); } }
       if (/(glow|outline|accent)/.test(c) && /colou?r|to |in /.test(c)) { const k = Object.keys(COLORS).sort((a, b) => b.length - a.length).find(k => c.includes(k)); if (k) push({ do: 'glowColor', value: k }); }
       const an = ANIMS.concat(['typewriter']).find(a => new RegExp('\\b' + a + '(s|ing)?\\b').test(c)); if (an && /(anim|appear|text|lyric|word|transition|in)/.test(c) && !/effect/.test(c)) push({ do: 'animation', value: an === 'typewriter' ? 'type' : an });
@@ -3749,7 +3760,7 @@ function scene2(k, p, time, W, H) {
   }
 
   // ---------- LLM (your own Groq key) ----------
-  const SCHEMA = 'Allowed actions (JSON objects with "do"): font{value|category: bold|handwritten|retro|futuristic|minimal|italic|aesthetic}, textColor{value}, glowColor{value}, animation{value:' + ANIMS.join('|') + '}, reveal{value:line|word|letter}, textSize{delta -4..4 or value 4..14}, textPosition{value:top|middle|bottom|15..85}, darkness{delta|value 0..80}, brightness{delta|value 50..150}, contrast{delta|value}, saturation{delta|value 0..200}, theme{value:id or name}, scene{value}, backgroundStyle{value:photo|cine|cover|neon|soft|anim|grey}, effect{name:' + [...WEATHER, ...POST, 'particles', 'glow', 'grain', 'light leaks', 'pulse', 'vignette', 'glitch', 'shake'].join('|') + ',on:true|false}, format{value:9:16|16:9|1:1}, lyricsTiming{seconds: negative=earlier}, trim{start,end seconds}, removeIntro{}, removeOutro{}, watermark{text|remove:true|move:true|false}, emoji{value}, musicVisual{value:off|bars|mirror|circle|wave}, undo{}, redo{}.';
+  const SCHEMA = 'Allowed actions (JSON objects with "do"): font{value|category: bold|handwritten|retro|futuristic|minimal|italic|aesthetic}, textColor{value}, glowColor{value}, animation{value:' + ANIMS.join('|') + '}, reveal{value:line|word|letter}, textSize{delta -4..4 or value 4..14}, textPosition{value:top|middle|bottom|15..85}, darkness{delta|value 0..80}, brightness{delta|value 50..150}, contrast{delta|value}, saturation{delta|value 0..200}, theme{value:id or name}, scene{value}, backgroundStyle{value:photo|cine|cover|neon|soft|anim|grey}, effect{name:' + [...WEATHER, ...POST, 'particles', 'glow', 'grain', 'light leaks', 'pulse', 'vignette', 'glitch', 'shake'].join('|') + ',on:true|false}, format{value:9:16|16:9|1:1}, lyricsTiming{seconds: negative=earlier}, trim{start,end seconds}, removeIntro{}, removeOutro{}, watermark{text|remove:true|move:true|false}, emoji{value}, musicVisual{value:off|bars|mirror|circle|wave}, undo{}, redo{}, applyReference{} (copy the look of the loaded reference), short{} (make it a 9:16 YouTube Short), syncLyrics{}, restyle{} (new colours and animation), randomBackground{}.';
   async function askLLM(text, extra) {
     const key = (localStorage.getItem('lyricStudioKey') || ($('key') && $('key').value) || '').trim(); if (!key) return null;
     const themes = themeList().map(t => t.id + ' (' + t.name + ')').join(', '), fonts = (window.FONTS || []).map(f => f.n).join(', ');
@@ -3814,25 +3825,65 @@ function scene2(k, p, time, W, H) {
 
   // ---------- reference video analysis ----------
   async function analyseRef(file, say) {
-    const v = el('video', { muted: true, playsInline: true, preload: 'auto', src: URL.createObjectURL(file) }); await new Promise((ok, no) => { v.onloadedmetadata = ok; v.onerror = () => no(new Error('this video file cannot be read by the browser')); });
+    const isUrl = typeof file === 'string'; const v = el('video', { muted: true, playsInline: true, preload: 'auto' }); if (isUrl) v.crossOrigin = 'anonymous'; v.src = isUrl ? file : URL.createObjectURL(file); await new Promise((ok, no) => { v.onloadedmetadata = ok; v.onerror = () => no(new Error('this video file cannot be read by the browser')); });
     const dur = Math.min(v.duration || 0, 30), step = 1 / 3, n = Math.floor(dur / step); if (!n) throw new Error('video too short');
     const cw = 54, ch = Math.round(54 * (v.videoHeight / v.videoWidth)) || 96, c = el('canvas'); c.width = cw; c.height = ch; const x = c.getContext('2d', { willReadFrequently: true });
     let lumS = 0, satS = 0, cuts = 0, prev = null; const hue = new Array(12).fill(0), white = new Array(ch).fill(0), lums = [];
     for (let k = 0; k < n; k++) {
       v.currentTime = k * step; await new Promise(ok => { v.onseeked = ok; setTimeout(ok, 1500); }); say('Looking at the video… ' + Math.round(100 * k / n) + '%');
-      x.drawImage(v, 0, 0, cw, ch); const d = x.getImageData(0, 0, cw, ch).data; let L = 0, df = 0; const cur = new Float32Array(cw * ch);
+      x.drawImage(v, 0, 0, cw, ch); let d; try { d = x.getImageData(0, 0, cw, ch).data; } catch (e) { throw new Error('that server does not allow apps to read the video pictures (CORS)'); } let L = 0, df = 0; const cur = new Float32Array(cw * ch);
       for (let i = 0, p = 0; i < d.length; i += 4, p++) { const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = 0.2126 * r + 0.7152 * g + 0.0722 * b, sa = mx ? (mx - mn) / mx : 0; cur[p] = l; L += l; satS += sa;
         if (sa > 0.35 && mx > 70) { let h = 0, dd = mx - mn; h = mx === r ? ((g - b) / dd) % 6 : mx === g ? (b - r) / dd + 2 : (r - g) / dd + 4; hue[Math.floor(((h * 60 + 360) % 360) / 30)]++; }
         if (l > 232 && sa < 0.2) white[Math.floor(p / cw)]++; if (prev) df += Math.abs(l - prev[p]); }
       lumS += L / (cw * ch); lums.push(L / (cw * ch)); if (prev && df / (cw * ch) > 38) cuts++; prev = cur;
     }
-    URL.revokeObjectURL(v.src);
+    if (!isUrl) URL.revokeObjectURL(v.src);
     const lum = lumS / n, sat = satS / n / (cw * ch), hb = hue.indexOf(Math.max(...hue)), hueDeg = hb * 30 + 15, wsum = white.reduce((a, b) => a + b, 0) / n;
     let band = -1, bv = 0; for (let r = 0; r < ch - 6; r++) { const s = white.slice(r, r + 6).reduce((a, b) => a + b, 0); if (s > bv) { bv = s; band = r + 3; } }
     const sd = Math.sqrt(lums.reduce((a, b) => a + (b - lum) * (b - lum), 0) / n);
     return { dur, lum, sat, hueDeg, hueStrength: hue[hb] / (hue.reduce((a, b) => a + b, 0) || 1), cutsPerMin: cuts / dur * 60, textRow: wsum / (cw * ch) > 0.004 ? band / ch : null };
   }
   const hsl = (h, s, l) => { const a = s * Math.min(l, 1 - l), f = n => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return '#' + [f(0), f(8), f(4)].map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join(''); };
+
+  function applyProfile(p) {
+    const done = [], acc = hsl(p.hueDeg, 0.9, 0.6);
+    if (p.hueStrength > 0.15) { ACT.glowColor({ value: acc }); done.push('glow colour ' + acc); }
+    if (p.textRow != null) { ACT.textColor({ value: '#ffffff' }); ACT.textPosition({ value: Math.round(clampN(p.textRow * 100, 15, 85)) }); done.push('white text at its position'); }
+    ACT.darkness({ value: Math.round(clampN(65 - p.lum * 0.4, 5, 60)) }); done.push('background darkness'); ACT.saturation({ value: Math.round(clampN(p.sat * 260 + 40, 60, 160)) }); done.push('colour strength');
+    if (p.cutsPerMin != null) { ACT.animation({ value: p.cutsPerMin > 40 ? 'slam' : p.cutsPerMin > 15 ? 'pop' : 'fade' }); done.push('text animation to match the pace'); }
+    return 'Reference look applied: ' + done.join(', ');
+  }
+  // palette of a picture (thumbnail): brightness, colour strength, main colour
+  function loadPic(url) {
+    const tryLoad = u => new Promise((ok, no) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => { try { const c = el('canvas'); c.width = 4; c.height = 4; c.getContext('2d').drawImage(i, 0, 0, 4, 4); c.getContext('2d').getImageData(0, 0, 1, 1); ok(i); } catch (e) { no(e); } }; i.onerror = () => no(new Error('image blocked')); i.src = u; });
+    return tryLoad(url).catch(() => tryLoad('https://images.weserv.nl/?url=' + encodeURIComponent(url.replace(/^https?:\/\//, '')) + '&w=480'));
+  }
+  async function pictureProfile(url) {
+    const img = await loadPic(url), cw = 48, ch = Math.max(8, Math.round(48 * img.naturalHeight / img.naturalWidth)), c = el('canvas'); c.width = cw; c.height = ch; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, cw, ch); const d = x.getImageData(0, 0, cw, ch).data;
+    let L = 0, S = 0; const hue = new Array(12).fill(0);
+    for (let i = 0; i < d.length; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), sa = mx ? (mx - mn) / mx : 0; L += 0.2126 * r + 0.7152 * g + 0.0722 * b; S += sa; if (sa > 0.35 && mx > 70) { const dd = mx - mn; const h = mx === r ? ((g - b) / dd) % 6 : mx === g ? (b - r) / dd + 2 : (r - g) / dd + 4; hue[Math.floor(((h * 60 + 360) % 360) / 30)]++; } }
+    const n = d.length / 4, hb = hue.indexOf(Math.max(...hue)), tot = hue.reduce((a, b) => a + b, 0);
+    return { lum: L / n, sat: S / n, hueDeg: hb * 30 + 15, hueStrength: tot ? hue[hb] / tot : 0, textRow: null, cutsPerMin: null };
+  }
+
+  // ---------- link handling ----------
+  const enc = encodeURIComponent;
+  function parseLink(raw) {
+    let u; try { u = new URL(raw.trim()); } catch (e) { return { err: 'That is not a web address. Paste the full link, starting with https://' }; }
+    if (!/^https?:$/.test(u.protocol)) return { err: 'Only http/https links are supported.' };
+    const h = u.hostname.replace(/^(www|m|web|mobile|music)\./, ''), path = u.pathname;
+    if (/\.(mp4|webm|mov|m4v|ogv)$/i.test(path)) return { kind: 'direct', name: 'Direct video file', url: u.href };
+    if (h === 'youtu.be' || h === 'youtube.com' || h === 'youtube-nocookie.com') { let id = h === 'youtu.be' ? path.slice(1).split('/')[0] : u.searchParams.get('v') || (path.match(/^\/(?:shorts|live|embed|v)\/([\w-]{11})/) || [])[1]; id = (id || '').slice(0, 11); if (!/^[\w-]{11}$/.test(id)) return { err: 'I could not find a YouTube video in that link.' }; return { kind: 'youtube', name: 'YouTube', id, url: u.href, embed: 'https://www.youtube.com/embed/' + id + '?playsinline=1&rel=0', thumb: 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg', oembed: ['https://www.youtube.com/oembed?format=json&url=' + enc(u.href)], vertical: /shorts/.test(path) }; }
+    if (h === 'tiktok.com' || h.endsWith('.tiktok.com')) { const id = (path.match(/\/video\/(\d+)/) || [])[1]; return { kind: 'tiktok', name: 'TikTok', id, url: u.href, embed: id ? 'https://www.tiktok.com/embed/v2/' + id : null, oembed: ['https://www.tiktok.com/oembed?url=' + enc(u.href)], vertical: true }; }
+    if (h === 'instagram.com' || h === 'instagr.am') { const m = path.match(/^\/(?:[\w.]+\/)?(reel|reels|p|tv)\/([\w-]+)/); if (!m) return { err: 'That Instagram link is not a post or reel (it should contain /reel/ or /p/).' }; const t = m[1] === 'reels' ? 'reel' : m[1]; return { kind: 'instagram', name: 'Instagram', id: m[2], url: u.href, embed: 'https://www.instagram.com/' + t + '/' + m[2] + '/embed', oembed: ['https://graph.facebook.com/v25.0/instagram_oembed?url=' + enc(u.href)], vertical: true }; }
+    if (h === 'facebook.com' || h === 'fb.watch' || h === 'fb.com' || h.endsWith('.facebook.com')) { if (!(h === 'fb.watch' || /video|reel|watch|share/.test(path + u.search))) return { err: 'That Facebook link does not look like a video or reel.' }; return { kind: 'facebook', name: 'Facebook', id: '', url: u.href, embed: 'https://www.facebook.com/plugins/video.php?show_text=false&href=' + enc(u.href), oembed: ['https://graph.facebook.com/v25.0/oembed_video?url=' + enc(u.href)], vertical: /reel/.test(path) }; }
+    return { err: 'This link is not from YouTube, TikTok, Instagram or Facebook, and it is not a direct video file (.mp4, .webm, .mov).' };
+  }
+  async function getMeta(L) {
+    const tries = [...L.oembed, 'https://noembed.com/embed?url=' + enc(L.url)]; let last = '';
+    for (const u of tries) { try { const r = await fetch(u); if (!r.ok) { last = 'HTTP ' + r.status; continue; } const d = await r.json(); if (d && !d.error && (d.title || d.html || d.author_name)) return { title: d.title || '', author: d.author_name || '', thumb: d.thumbnail_url || '', html: d.html || '', via: new URL(u).hostname }; last = d.error || 'empty answer'; } catch (e) { last = 'blocked or offline'; } }
+    return { err: last || 'no answer' };
+  }
 
   // ---------- panel ----------
   let panelAsk = null, panelRef = null;
@@ -3861,26 +3912,74 @@ function scene2(k, p, time, W, H) {
     return (panelAsk = w);
   };
   window.styleUI.aiRef = function () {
-    if (panelRef) return panelRef; const w = el('div'), msg = el('div', { className: 'hint' }), out = el('div');
-    const link = el('input', { type: 'url', placeholder: 'Paste a YouTube / TikTok / Instagram link' }); const lb = el('button', { textContent: 'Use link' });
-    lb.onclick = () => { if (!link.value.trim()) return; msg.textContent = 'I cannot read videos from YouTube, TikTok or Instagram links: those platforms do not allow apps to download their videos, and a web app cannot bypass that. Do this instead: screen-record the video on your phone, then upload the recording below. I will analyse the recording.'; };
-    const up = el('input', { type: 'file', accept: 'video/*' });
-    up.onchange = async () => { if (!up.files[0]) return; out.textContent = ''; try { const p = await analyseRef(up.files[0], t => msg.textContent = t); msg.textContent = ''; show(p); } catch (e) { msg.textContent = 'Could not analyse it: ' + (e.message || e); } up.value = ''; };
-    function show(p) {
-      const acc = hsl(p.hueDeg, 0.9, 0.6), textCol = p.textRow != null ? '#ffffff' : null, mood = p.lum < 70 ? 'dark' : p.lum > 150 ? 'bright' : 'medium-light', pace = p.cutsPerMin > 40 ? 'fast cuts' : p.cutsPerMin > 15 ? 'medium pace' : 'slow, calm';
-      panelRef.profileText = 'Reference video: ' + mood + ' picture, ' + pace + ', main colour ' + acc + (p.textRow != null ? ', white text near ' + Math.round(p.textRow * 100) + '% from the top' : '');
-      const d = el('div'); d.style.cssText = 'background:var(--card);border-radius:12px;padding:10px;margin:8px 0;font-size:13px;line-height:1.6';
-      d.innerHTML = '🎨 Main colour: <b style="color:' + acc + '">' + acc + '</b><br>💡 Picture: ' + mood + ' (' + Math.round(p.lum) + '/255), colour strength ' + Math.round(p.sat * 100) + '%<br>✂️ Editing pace: ' + pace + ' (about ' + Math.round(p.cutsPerMin) + ' cuts a minute)<br>🔤 Text: ' + (p.textRow != null ? 'white text around ' + Math.round(p.textRow * 100) + '% down the screen' : 'no clear white text found');
-      const ap = el('button', { textContent: '🎯 Make my video follow this look' }); ap.onclick = () => {
-        pushHist('Reference style'); const done = []; try { if (p.hueStrength > 0.15) { ACT.glowColor({ value: acc }); done.push('glow colour ' + acc); } if (textCol) { ACT.textColor({ value: textCol }); done.push('white text'); } if (p.textRow != null) { ACT.textPosition({ value: Math.round(clampN(p.textRow * 100, 15, 85)) }); done.push('text position'); }
-          ACT.darkness({ value: Math.round(clampN(65 - p.lum * 0.4, 5, 60)) }); done.push('background darkness'); ACT.saturation({ value: Math.round(clampN(p.sat * 260 + 40, 60, 160)) }); done.push('colour strength'); ACT.animation({ value: p.cutsPerMin > 40 ? 'slam' : p.cutsPerMin > 15 ? 'pop' : 'fade' }); done.push('text animation to match the pace'); ACT.format({ value: '9:16' }); done.push('9:16');
-          saveFx(); save(); styleBridge.saveSty(); setPreviewSize(); } catch (e) {}
-        msg.textContent = '✅ Applied: ' + done.join(', ') + '. Not copied (cannot be read from a video): the exact font, transitions, effects and camera moves. You can describe those in “Ask AI”, for example “use a bold font and add film grain”.';
-      };
-      d.append(el('br'), ap); out.append(d);
+    if (panelRef) return panelRef;
+    const w = el('div'), link = el('input', { type: 'url', placeholder: 'Paste a YouTube, TikTok, Instagram or Facebook video link', autocapitalize: 'off', autocomplete: 'off' }), useBtn = el('button', { textContent: '🔗 Use Link' }), checks = el('div'), pv = el('div'), ask = el('div'), res = el('div'), bgRow = el('div');
+    link.style.cssText = 'width:100%;font-size:16px;padding:12px;border-radius:12px;background:var(--card);color:inherit;border:1px solid var(--acc)'; ask.hidden = true; panelRef = w;
+    const chk = (ok, txt) => { const d = el('div', { textContent: (ok === true ? '✅ ' : ok === false ? '❌ ' : '⏳ ') + txt, className: 'hint' }); d.style.cssText = 'margin:4px 0;white-space:normal;color:' + (ok === false ? '#ffb86b' : ok === true ? '#9de8b3' : '#aab'); checks.append(d); return d; };
+    function showPreview(L, meta) {
+      pv.textContent = '';
+      if (L.kind === 'direct') { const v = el('video', { src: L.url, controls: true, playsInline: true, muted: true, crossOrigin: 'anonymous' }); v.style.cssText = 'width:100%;max-height:360px;border-radius:12px;background:#000'; pv.append(v); return; }
+      if (L.embed) { const f = el('iframe', { src: L.embed, allow: 'autoplay; encrypted-media; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' }); f.style.cssText = 'width:100%;border:0;border-radius:12px;background:#000;height:' + (L.vertical ? '460px' : '220px'); pv.append(f); }
+      else if (meta && meta.html) { const f = el('iframe', { srcdoc: meta.html }); f.style.cssText = 'width:100%;height:460px;border:0;border-radius:12px;background:#fff'; f.sandbox = 'allow-scripts allow-popups allow-same-origin'; pv.append(f); }
+      if (meta && (meta.title || meta.author)) { const t = el('div', { textContent: [meta.title, meta.author && 'by ' + meta.author].filter(Boolean).join(' — ') }); t.style.cssText = 'font-size:13px;margin:8px 0;color:#cfd3ff'; pv.append(t); }
     }
-    w.append(el('h3', { textContent: 'Reference video' }), el('div', { className: 'hint', textContent: 'Upload a video (or a screen recording of a Reel, TikTok or Short) and the app measures its look.' }), up, msg, out, el('h3', { textContent: 'Reference link' }), link, lb);
-    return (panelRef = w);
+    async function use() {
+      const raw = link.value.trim(); checks.textContent = ''; pv.textContent = ''; ask.hidden = true; res.textContent = ''; window.refProfile = null; window.refContext = '';
+      if (!raw) return chk(false, 'Paste a link first.');
+      const L = parseLink(raw); if (L.err) return chk(false, L.err);
+      chk(true, 'Link is valid: ' + L.name); useBtn.disabled = true;
+      let meta = null, prof = null, ctx = [], loaded = false;
+      try {
+        if (L.kind === 'direct') {
+          const st = chk(null, 'Downloading the video…');
+          try { const r = await fetch(L.url); if (!r.ok) throw new Error('server answered ' + r.status); const blob = await r.blob(); if (!/video/.test(blob.type) && !/\.(mp4|webm|mov|m4v|ogv)$/i.test(L.url)) throw new Error('that file is not a video'); L.blob = blob; st.textContent = '✅ Video downloaded (' + Math.round(blob.size / 1024 / 102.4) / 10 + ' MB) and loaded into this app'; st.style.color = '#9de8b3'; loaded = true; }
+          catch (e) { st.textContent = '❌ Could not download the video: ' + (e.message === 'Failed to fetch' ? 'the server does not allow apps to download it (CORS) or you are offline' : e.message); st.style.color = '#ffb86b'; }
+          if (loaded) { showPreview({ kind: 'direct', url: URL.createObjectURL(L.blob) }, null); const st2 = chk(null, 'Analysing the editing style…'); try { prof = await analyseRef(URL.createObjectURL(L.blob), t => st2.textContent = '⏳ ' + t); st2.textContent = '✅ Style analysed: ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ' picture, ' + (prof.cutsPerMin > 40 ? 'fast cuts' : prof.cutsPerMin > 15 ? 'medium pace' : 'calm pace') + ', main colour ' + hsl(prof.hueDeg, 0.9, 0.6) + (prof.textRow != null ? ', white text ' + Math.round(prof.textRow * 100) + '% down' : ''); st2.style.color = '#9de8b3'; ctx.push('measured from the real video: ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ', ' + (prof.cutsPerMin > 40 ? 'fast cuts' : 'calm pace') + ', main colour ' + hsl(prof.hueDeg, 0.9, 0.6)); } catch (e) { st2.textContent = '❌ Could not analyse it: ' + (e.message || e); st2.style.color = '#ffb86b'; } }
+        } else {
+          const st = chk(null, 'Asking ' + L.name + ' for the video details (official embed service)…'); meta = await getMeta(L);
+          if (meta.err) { st.textContent = '❌ ' + L.name + ' did not give details (' + meta.err + '). The preview below may still work.'; st.style.color = '#ffb86b'; } else { st.textContent = '✅ Details received from ' + meta.via + (meta.title ? ': “' + meta.title.slice(0, 70) + '”' : ''); st.style.color = '#9de8b3'; if (meta.title) ctx.push('title: ' + meta.title); if (meta.author) ctx.push('creator: ' + meta.author); loaded = true; }
+          showPreview(L, meta.err ? null : meta); if (L.embed || (meta && meta.html)) { chk(true, 'The official ' + L.name + ' player was added below. If it stays blank, the video is private or ' + L.name + ' does not allow it to be embedded.'); loaded = true; }
+          const thumb = (meta && meta.thumb) || L.thumb;
+          if (thumb) { const s3 = chk(null, 'Reading the thumbnail colours…'); try { prof = await pictureProfile(thumb); s3.textContent = '✅ Thumbnail analysed: ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ' picture, main colour ' + hsl(prof.hueDeg, 0.9, 0.6); s3.style.color = '#9de8b3'; ctx.push('thumbnail is ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ', main colour ' + hsl(prof.hueDeg, 0.9, 0.6)); } catch (e) { s3.textContent = '❌ The thumbnail could not be read.'; s3.style.color = '#ffb86b'; } }
+          chk(false, L.name + ' does not allow apps to download its video file or read its frames, so the app cannot read the video’s pictures, audio, fonts or cuts. What I can use: the title, creator, thumbnail colours, and your instructions.');
+        }
+      } catch (e) { chk(false, 'Something went wrong: ' + (e.message || e)); }
+      useBtn.disabled = false;
+      if (!loaded) { chk(false, 'Nothing was loaded, so no editing step is offered. Try another link, or use the upload option below.'); return; }
+      bgRow.textContent = ''; if (L.kind === 'direct' && L.blob) { const bb = el('button', { textContent: '🎞 Use this video as my background footage' }); bb.onclick = () => { try { const f = new File([L.blob], 'reference.' + (L.blob.type.split('/')[1] || 'mp4'), { type: L.blob.type || 'video/mp4' }), dt = new DataTransfer(); dt.items.add(f); $('bg').files = dt.files; $('bg').dispatchEvent(new Event('change', { bubbles: true })); res.textContent = '✅ The video is now your background (see the preview at the top).'; } catch (e) { res.textContent = 'Could not set it as background: ' + e.message; } }; bgRow.append(bb); }
+      window.refProfile = prof; window.refContext = ctx.join('; ') + (L.kind === 'direct' ? '' : ' (only title, creator and thumbnail are known; the video frames are not accessible)'); window.refLink = L;
+      ask.hidden = false; ask.scrollIntoView && ask.scrollIntoView({ block: 'nearest' });
+    }
+    useBtn.onclick = use; link.onkeydown = e => { if (e.key === 'Enter') use(); };
+    // step 3: prompt box
+    const q = el('div', { textContent: 'What would you like me to do with this video?' }); q.style.cssText = 'font-size:17px;font-weight:700;margin:14px 0 6px';
+    const box = el('textarea', { rows: 3, placeholder: 'e.g. Recreate this editing style, but make the font bold and use a rain background' }); box.style.cssText = 'width:100%;font-size:16px;padding:12px;border-radius:12px;background:var(--card);color:inherit;border:1px solid var(--acc)';
+    const chips = el('div'); chips.style.cssText = 'display:flex;gap:6px;overflow-x:auto;padding:6px 0';
+    ['Recreate this exact editing style', 'Keep the same structure but change the background', 'Replace the font', 'Remove the intro and outro', 'Add synchronized lyrics', 'Make it cinematic', 'Turn it into a YouTube Short', 'Change the colours and animations'].forEach(t => { const b = el('button', { textContent: t }); b.style.cssText = 'flex:none;width:auto;padding:7px 12px;margin:0;border-radius:16px;background:var(--card);font-size:12px'; b.onclick = () => { box.value = box.value ? box.value + ', ' + t.toLowerCase() : t; }; chips.append(b); });
+    const go = el('button', { textContent: '✨ Edit my video' }), prev = el('button', { textContent: '👁 Show the preview' }), un = el('button', { textContent: '↶ Undo' });
+    prev.onclick = () => { try { window.scrollTo({ top: 0, behavior: 'smooth' }); $('au').currentTime = Math.max(0, trim.a || 0); $('au').play(); } catch (e) {} };
+    un.onclick = () => { const l = undo(); res.textContent = l ? 'Undid: ' + l : 'Nothing to undo.'; };
+    go.onclick = async () => {
+      const t = box.value.trim(); if (!t) return; go.disabled = true; res.textContent = ''; res.append(el('div', { className: 'hint', textContent: 'Working…' }));
+      try {
+        const r = await runPrompt(t, window.refContext); res.textContent = ''; const add = (x, c) => { const d = el('div', { textContent: x, className: 'hint' }); if (c) d.style.color = c; res.append(d); };
+        if (r.done.length) { add('✅ Applied to your video (' + r.via + '):', '#7fe0a0'); r.done.forEach(x => add('• ' + x)); add('The preview at the top of the screen now shows the result. Ask for more changes below, or press Export.'); }
+        if (r.reply) add(r.reply); r.bad.forEach(x => add('⚠ Could not do: ' + x, '#ffb86b')); r.note.forEach(x => add('ℹ ' + x, '#9db4ff'));
+        if (r.miss.length) add('❔ I did not understand: “' + r.miss.join('”, “') + '”.' + (r.via === 'AI (Groq)' ? '' : ' Add your Groq key (Song → Lyrics) for free-form sentences.'), '#ffb86b');
+        if (r.err) add('(AI not used: ' + r.err + ')'); if (!r.done.length && !r.miss.length && !r.bad.length && !r.note.length) add('Nothing changed.'); else if (r.done.length) box.value = '';
+      } catch (e) { res.textContent = 'Something went wrong: ' + (e.message || e); }
+      go.disabled = false;
+    };
+    const row = el('div', { className: 'row' }); [go, prev, un].forEach(b => b.style.cssText = 'margin:6px 0;font-size:13px'); row.append(go, prev, un);
+    const note = el('div', { className: 'hint', textContent: 'Your own video is the one being edited: the AI changes the look of your project (font, colours, animation, background, effects, timing, format) to follow the reference and your words. The reference stays a reference.' });
+    ask.append(q, box, chips, row, res, bgRow, note);
+    // secondary: upload
+    const det = el('details', { className: 'opt' }); det.append(el('summary', { textContent: 'Other option: upload a reference video from this phone' }));
+    const up = el('input', { type: 'file', accept: 'video/*' }), upMsg = el('div', { className: 'hint' });
+    up.onchange = async () => { const f = up.files[0]; if (!f) return; checks.textContent = ''; pv.textContent = ''; ask.hidden = true; const st = chk(null, 'Analysing the video…'); try { const p = await analyseRef(f, t => st.textContent = '⏳ ' + t); st.textContent = '✅ Style analysed: ' + (p.lum < 70 ? 'dark' : p.lum > 150 ? 'bright' : 'medium') + ' picture, ' + (p.cutsPerMin > 40 ? 'fast cuts' : p.cutsPerMin > 15 ? 'medium pace' : 'calm pace') + ', main colour ' + hsl(p.hueDeg, 0.9, 0.6); st.style.color = '#9de8b3'; const v = el('video', { src: URL.createObjectURL(f), controls: true, muted: true, playsInline: true }); v.style.cssText = 'width:100%;max-height:360px;border-radius:12px;background:#000'; pv.append(v); window.refProfile = p; window.refContext = 'measured from the uploaded video: ' + (p.lum < 70 ? 'dark' : 'bright') + ', main colour ' + hsl(p.hueDeg, 0.9, 0.6); ask.hidden = false; } catch (e) { st.textContent = '❌ Could not analyse it: ' + (e.message || e); st.style.color = '#ffb86b'; } up.value = ''; };
+    det.append(up, upMsg);
+    w.append(el('h3', { textContent: 'Reference video link' }), link, useBtn, checks, pv, ask, det);
+    return w;
   };
   window.aiRun = runPrompt; window.aiSnapshot = snap;
 })();
