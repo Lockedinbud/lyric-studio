@@ -3281,17 +3281,50 @@ function scene2(k, p, time, W, H) {
   }
   const big = u => String(u || '').replace(/\d+x\d+(bb|-\d+)?\.(jpg|png)/, '1000x1000bb.jpg');
 
+  // Search several free sources at the same time and merge them, so almost any song can be found
+  const clean = x => String(x || '').trim();
+  const fromItunes = r => ({ trackName: r.trackName, artistName: r.artistName, collectionName: r.collectionName, artworkUrl100: r.artworkUrl100, trackTimeMillis: r.trackTimeMillis, src: 'iTunes' });
+  const fromDeezer = r => ({ trackName: r.title_short || r.title, artistName: r.artist && r.artist.name, collectionName: r.album && r.album.title, artworkUrl100: r.album && (r.album.cover_xl || r.album.cover_big), trackTimeMillis: (r.duration || 0) * 1000, artistPic: r.artist && (r.artist.picture_xl || r.artist.picture_big), src: 'Deezer' });
+  const fromLrc = r => ({ trackName: r.trackName, artistName: r.artistName, collectionName: r.albumName, artworkUrl100: '', trackTimeMillis: (r.duration || 0) * 1000, lrc: r, src: 'LRCLIB' });
+  const variants = q => {
+    const raw = clean(q), set = [raw.replace(/\s[-–—|]\s/g, ' ')];
+    const m = raw.match(/^(.+?)\s+(?:by|-|–|—)\s+(.+)$/i); if (m) { set.push(m[1] + ' ' + m[2], m[2] + ' ' + m[1]); }
+    return [...new Set(set.map(clean).filter(Boolean))].slice(0, 3);
+  };
+  window.__findStats = {};
   async function searchSongs(q) {
-    const term = q.replace(/\s[-–—]\s/g, ' ');
-    const d = await getJson(`https://itunes.apple.com/search?term=${enc(term)}&media=music&entity=song&limit=10`, true);
-    const seen = new Set(), out = [];
-    (d.results || []).filter(r => r.kind === 'song' || r.trackName).forEach(r => { const k = nz(r.trackName) + '|' + nz(r.artistName); if (!seen.has(k)) { seen.add(k); out.push(r); } });
-    return out.slice(0, 6);
+    const vs = variants(q), jobs = [];
+    vs.forEach((v, i) => {
+      jobs.push(['iTunes', getJson(`https://itunes.apple.com/search?term=${enc(v)}&media=music&entity=song&limit=15`, true).then(d => (d.results || []).filter(r => r.trackName).map(fromItunes))]);
+      if (i < 2) jobs.push(['Deezer', jsonp(`https://api.deezer.com/search?q=${enc(v)}&limit=15&output=jsonp`).then(d => (d.data || []).map(fromDeezer))]);
+      if (i < 2) jobs.push(['LRCLIB', getJson(`https://lrclib.net/api/search?q=${enc(v)}`).then(d => (Array.isArray(d) ? d : []).slice(0, 15).map(fromLrc))]);
+    });
+    const done = await Promise.allSettled(jobs.map(j => j[1])), all = [], fails = {};
+    done.forEach((r, n) => { const nm = jobs[n][0]; if (r.status === 'fulfilled') all.push(...r.value); else fails[nm] = (fails[nm] || 0) + 1; });
+    window.__findStats = { total: all.length, fails };
+    const toks = nz(q).split(' ').filter(w => w.length > 1), seen = new Map();
+    all.forEach(r => {
+      if (!clean(r.trackName)) return; const k = nz(r.trackName).replace(/ (feat|ft|with|remaster|remastered|version|live|radio edit).*$/, '') + '|' + nz(r.artistName).split(' ')[0];
+      const hay = nz(r.trackName + ' ' + r.artistName + ' ' + (r.collectionName || '')), hit = toks.filter(w => hay.includes(w)).length;
+      r.score = hit * 10 + (r.artworkUrl100 ? 3 : 0) + (r.src === 'iTunes' ? 2 : 0) + (r.lrc ? 1 : 0) - (/karaoke|tribute|instrumental|cover version|made famous/i.test(r.trackName + r.collectionName) ? 25 : 0);
+      const old = seen.get(k); if (!old) seen.set(k, r); else { // keep the best entry but borrow missing info from the others
+        const best = r.score > old.score ? r : old, other = best === r ? old : r; best.artworkUrl100 = best.artworkUrl100 || other.artworkUrl100; best.artistPic = best.artistPic || other.artistPic; best.lrc = best.lrc || other.lrc; best.trackTimeMillis = best.trackTimeMillis || other.trackTimeMillis; best.score = Math.max(old.score, r.score); seen.set(k, best); }
+    });
+    return [...seen.values()].sort((a, b) => b.score - a.score).slice(0, 10);
+  }
+  // "Title - Artist" / "Title by Artist" typed by the user, used exactly as typed
+  function manualSong(text) {
+    const m = clean(text).match(/^(.+?)\s+(?:by|-|–|—)\s+(.+)$/i);
+    return m ? { trackName: clean(m[1]), artistName: clean(m[2]), artworkUrl100: '', src: 'typed' } : { trackName: clean(text), artistName: '', artworkUrl100: '', src: 'typed' };
+  }
+  async function findCover(song) { // for songs that came without a cover
+    try { const d = await jsonp(`https://api.deezer.com/search?q=${enc(song.trackName + ' ' + song.artistName)}&limit=3&output=jsonp`); const r = (d.data || [])[0]; if (r && r.album) { song.artworkUrl100 = r.album.cover_xl || r.album.cover_big; song.artistPic = song.artistPic || (r.artist && r.artist.picture_xl); } } catch (e) {}
+    if (!song.artworkUrl100) try { const d = await getJson(`https://itunes.apple.com/search?term=${enc(song.trackName + ' ' + song.artistName)}&media=music&entity=song&limit=3`, true); const r = (d.results || [])[0]; if (r) song.artworkUrl100 = r.artworkUrl100; } catch (e) {}
   }
   async function getLyrics(song) {
-    const t = song.trackName.replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/\s-\s.*$/, '').trim(), a = song.artistName.split(/,|&|\sfeat\.?|\sft\.?/i)[0].trim(), dur = (song.trackTimeMillis || 0) / 1000;
-    let list = [];
-    for (const u of [`https://lrclib.net/api/search?track_name=${enc(t)}&artist_name=${enc(a)}`, `https://lrclib.net/api/search?q=${enc(t + ' ' + a)}`]) {
+    const t = song.trackName.replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/\s-\s.*$/, '').trim(), a = String(song.artistName || '').split(/,|&|\sfeat\.?|\sft\.?/i)[0].trim(), dur = (song.trackTimeMillis || 0) / 1000;
+    let list = song.lrc && (song.lrc.syncedLyrics || song.lrc.plainLyrics) ? [song.lrc] : [];
+    if (!list.length) for (const u of [`https://lrclib.net/api/search?track_name=${enc(t)}&artist_name=${enc(a)}`, `https://lrclib.net/api/search?q=${enc(t + ' ' + a)}`]) {
       try { list = (await getJson(u)).filter(x => !x.instrumental && (x.syncedLyrics || x.plainLyrics)); } catch (e) { list = []; }
       if (list.length) break;
     }
@@ -3309,9 +3342,10 @@ function scene2(k, p, time, W, H) {
     return out;
   }
   async function getPictures(song) {
-    const artist = song.artistName.split(/,|&|\sfeat\.?|\sft\.?/i)[0].trim(), toks = nz(artist).split(' ').filter(w => w.length > 1), out = [], seen = new Set();
+    const artist = String(song.artistName || '').split(/,|&|\sfeat\.?|\sft\.?/i)[0].trim(), toks = nz(artist).split(' ').filter(w => w.length > 1), out = [], seen = new Set();
     const add = (url, label, kind) => { if (url && !seen.has(url)) { seen.add(url); out.push({ url, label, kind }); } };
-    const jobs = [];
+    const jobs = []; if (!artist) { const mine0 = big(song.artworkUrl100); return mine0 ? [{ url: mine0, label: 'This song\'s cover', kind: 'cover' }] : []; }
+    if (song.artistPic) add(song.artistPic, 'Artist photo', 'artist');
     jobs.push((async () => { // Wikipedia: the artist's main photo
       const s = await getJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${enc(artist + ' musician')}&srlimit=2&format=json&origin=*`);
       for (const hit of (s.query && s.query.search) || []) {
@@ -3331,7 +3365,7 @@ function scene2(k, p, time, W, H) {
       (d.results || []).filter(r => nz(r.artistName).includes(toks[0] || '')).slice(0, 6).forEach(r => add(big(r.artworkUrl100), 'Album cover', 'album'));
     })().catch(() => {}));
     await Promise.all(jobs);
-    const mine = big(song.artworkUrl100); out.unshift({ url: mine, label: 'This song\'s cover', kind: 'cover' }); seen.add(mine);
+    const mine = big(song.artworkUrl100); if (mine) { out.unshift({ url: mine, label: 'This song\'s cover', kind: 'cover' }); seen.add(mine); }
     return out;
   }
 
@@ -3379,7 +3413,8 @@ function scene2(k, p, time, W, H) {
       sty.spTitle = song.trackName; sty.spArtist = song.artistName; autoSetup();
       stat('Found “' + song.trackName + '” by ' + song.artistName + '. Getting cover, pictures and lyrics…');
       lyrBox.textContent = ''; picsBox.textContent = ''; pics = []; chosen = -1;
-      const cover = loadImg(big(song.artworkUrl100)).then(im => styleBridge.setCover(im)).catch(() => {});
+      if (!song.artworkUrl100) await findCover(song);
+      const cover = (song.artworkUrl100 ? loadImg(big(song.artworkUrl100)) : Promise.reject()).then(im => styleBridge.setCover(im)).catch(() => {});
       const lyr = getLyrics(song).catch(() => null), pp = getPictures(song).catch(() => []);
       const [, l, pl] = await Promise.all([cover, lyr, pp]);
       pics = pl; renderPics();
@@ -3399,16 +3434,18 @@ function scene2(k, p, time, W, H) {
     async function run() {
       const text = q.value.trim(); if (text.length < 2) return stat('Type a song name first.');
       try { localStorage.setItem('lyricStudioLastQ', text); } catch (e) {}
-      go.disabled = true; songsBox.textContent = ''; stat('Searching for the song…');
+      go.disabled = true; songsBox.textContent = ''; stat('Searching iTunes, Deezer and LRCLIB at the same time…');
       try {
-        const res = await searchSongs(text);
-        if (!res.length) { stat('No song found. Check the spelling, or add the artist name.'); return; }
-        if (res.length > 1) {
-          songsBox.append(el('h3', { textContent: 'Not the right song? Tap another' }));
-          res.forEach(r => { const b = el('button', { textContent: r.trackName + ' — ' + r.artistName + (r.collectionName ? ' (' + r.collectionName + ')' : '') }); b.style.cssText = 'text-align:left;font-size:13px;padding:9px;margin:4px 0'; b.onclick = () => pick(r); songsBox.append(b); });
-        }
-        await pick(res[0]);
-      } catch (e) { stat('Could not reach the internet sources (' + (e.message || 'error') + '). Check your connection and try again.'); }
+        const res = await searchSongs(text), st = window.__findStats || {}, allFailed = !res.length && Object.keys(st.fails || {}).length >= 3;
+        const man = manualSong(text);
+        if (allFailed) { stat('Could not reach any song source. Check your internet and try again. You can still tap the button below to use exactly what you typed.'); }
+        songsBox.append(el('h3', { textContent: res.length ? 'Tap the right song (the first one is already used)' : 'No exact match' }));
+        const mk = (label, song) => { const b = el('button', { textContent: label }); b.style.cssText = 'text-align:left;font-size:13px;padding:10px;margin:4px 0;background:var(--card)'; b.onclick = () => { songsBox.querySelectorAll('button').forEach(x => x.style.outline = ''); b.style.outline = '2px solid var(--acc)'; pick(song); }; songsBox.append(b); return b; };
+        res.forEach(r => mk(r.trackName + ' — ' + (r.artistName || '?') + (r.collectionName ? ' (' + r.collectionName + ')' : ''), r));
+        const mb = mk('✏️ Use exactly what I typed: “' + man.trackName + '”' + (man.artistName ? ' by ' + man.artistName : ''), man); mb.style.borderStyle = 'dashed';
+        if (!res.length && !allFailed) { stat('No song matched, so I am using exactly what you typed. Tip: “Song name - Artist” works best.'); await pick(man); }
+        else if (res.length) await pick(res[0]);
+      } catch (e) { stat('Search problem (' + (e.message || 'error') + '). Check your connection and try again.'); }
       finally { go.disabled = false; }
     }
     go.onclick = run; q.onkeydown = e => { if (e.key === 'Enter') run(); };
@@ -3618,23 +3655,56 @@ function scene2(k, p, time, W, H) {
   const addOvBtn = el('button', { textContent: '🖼＋ Add a picture, GIF or video overlay' }); addOvBtn.onclick = () => fin.click();
   const bar = el('div', { className: 'xbar' }); const xp = el('div', { className: 'xp' }); const xi = el('span'); xp.append(xi); bar.append(xp);
 
+  // a panel made of a few small sections, picked with a row of buttons at the top (keeps every feature, shows one thing at a time)
+  const vaultRef = () => vault;
+  const sections = (defs, startId) => {
+    const wrap = el('div'), bar2 = el('div', { className: 'grid' }), box = el('div'); bar2.style.cssText = 'margin-bottom:10px;grid-template-columns:repeat(' + defs.length + ',1fr)';
+    let curS = -1; const kept = defs.map(() => []);
+    const show = i => {
+      if (i === curS) return; if (curS >= 0) vaultRef().append(...kept[curS]);
+      curS = i; kept[i] = defs[i][1]().filter(Boolean); box.append(...kept[i]); [...bar2.children].forEach((b, n) => b.classList.toggle('on', n === i)); box.scrollTop = 0;
+    };
+    defs.forEach(([n], i) => { const b = el('button', { textContent: n }); b.style.cssText = 'font-size:13px;padding:10px 4px'; b.onclick = () => show(i); bar2.append(b); });
+    wrap.append(bar2, box); wrap.showSection = show; wrap.reshow = () => { const i = curS; if (i >= 0) { vaultRef().append(...kept[i]); kept[i] = []; } curS = -1; show(i); };
+    wrap.parkAll = () => { /* nodes of hidden sections live in the vault */ };
+    // parking spot for sections that are not showing, so other code can still find their controls
+    defs.forEach((d, i) => { if (i !== 0) { kept[i] = d[1]().filter(Boolean); setTimeout(() => vaultRef().append(...kept[i]), 0); } });
+    show(0); return wrap;
+  };
+  const once = f => { let w; return () => w || (w = f()); };
   const R = x => { if (x && x.refresh) x.refresh(); return x; };
   const PANELS = {
-    find: ['🔎', 'Find song', () => [R(styleUI.find())]],
-    themes: ['🎭', 'Themes', () => [R(styleUI.themes())]],
-    sounds: ['🔊', 'Sounds', () => [R(styleUI.sounds()), R(styleUI.ai())]],
-    audio: ['🎵', 'Audio', () => [addSong, $('song'), tip('Tap the purple music track in the timeline to change volume, fades, and where the song starts and ends.'), ...G('Use only part of the song (seconds)', 'Lyrics earlier / later', 'Music visual')]],
-    lyrics: ['📝', 'Lyrics', () => [$('text'), $('load'), $('align'), $('alignStatus'), keyLabel, $('key'), tip('Then use the timeline: tap a lyric clip to move, trim, split or edit it.'), manual]],
-    text: ['🔤', 'Text', () => [head('Font'), R(styleUI.fonts()), fontLabel, $('fontFile'), ...G('Letters', 'Text size', 'Text position (or drag the preview)', 'Word timing'), R(styleUI.anim()), R(styleUI.colours())]],
-    bg: ['🌄', 'Background', () => [libBtn, tip('Pick from the library, or add your own picture, GIF or video there.'), head('Darkness'), $('dim'), R(styleUI.spotify())]],
-    atmo: ['🌧', 'Weather', () => [R(styleUI.atmo())]],
+    song: ['🎵', 'Song', once(() => [sections([
+      ['🔎 Search', () => [R(styleUI.find())]],
+      ['🎵 Song file', () => [addSong, $('song'), tip('Tap the purple music track in the timeline to change volume, fades, and where the song starts and ends.'), ...G('Use only part of the song (seconds)', 'Lyrics earlier / later', 'Music visual')]],
+      ['📝 Lyrics', () => [$('text'), $('load'), $('align'), $('alignStatus'), keyLabel, $('key'), tip('Then use the timeline: tap a lyric clip to move, trim, split or edit it.'), manual]]
+    ])])],
+    text: ['🔤', 'Text', once(() => [sections([
+      ['Font', () => [head('Font'), R(styleUI.fonts()), fontLabel, $('fontFile'), ...G('Letters', 'Text size', 'Text position (or drag the preview)', 'Word timing')]],
+      ['Motion', () => [R(styleUI.anim())]],
+      ['Colours', () => [R(styleUI.colours())]]
+    ])])],
+    look: ['🌄', 'Look', once(() => [sections([
+      ['Background', () => [libBtn, tip('Pick from the library, or add your own picture, GIF or video there.'), head('Darkness'), $('dim')]],
+      ['Themes', () => [R(styleUI.themes())]],
+      ['Player card', () => [R(styleUI.spotify())]]
+    ])])],
+    fx: ['✨', 'Effects', once(() => [sections([
+      ['Weather', () => [R(styleUI.atmo())]],
+      ['Effects', () => [R(styleUI.post()), ...G('Effects (tap to switch on or off)', 'Floating emoji')]],
+      ['Filters', () => [...G('Filter', 'Adjust your pictures and videos')]]
+    ])])],
+    sounds: ['🔊', 'Sounds', once(() => [sections([
+      ['🔊 Sounds', () => [R(styleUI.sounds())]],
+      ['🧠 Beats and AI', () => [R(styleUI.ai())]]
+    ])])],
     overlay: ['🖼', 'Overlay', () => [addOvBtn, tip('Put pictures, GIFs or videos on top of the background. After you add one, it opens for editing: size, rotate, opacity, crop, order. Drag it on the preview to place it.')]],
-    fx: ['✨', 'Effects', () => [R(styleUI.post()), ...G('Effects (tap to switch on or off)', 'Floating emoji')]],
-    filters: ['🎨', 'Filters', () => [...G('Filter', 'Adjust your pictures and videos')]],
     format: ['▢', 'Format', () => [...G('Video shape', 'Quality'), speedBox, ...G('Your name on the video')]],
     export: ['📤', 'Export', () => [$('go'), $('export'), $('cancel'), bar, $('status'), $('dl'), shareBox]],
     edit: ['✎', 'Edit clip', () => [insp]]
   };
+  // old tab names still work (used by the theme shortcuts)
+  const ALIAS = { find: ['song', 0], audio: ['song', 1], lyrics: ['song', 2], themes: ['look', 1], bg: ['look', 0], atmo: ['fx', 0], filters: ['fx', 2] };
   const dock = el('div', { id: 'dock' }), tabs = el('div', { className: 'dtabs' }), panel = el('div', { className: 'panel', hidden: true });
   const ph = el('div', { className: 'phead' }), pt = el('b'), pc = el('button', { className: 'pdone', textContent: '✓' }); ph.append(pt, pc);
   const pb = el('div', { className: 'pbody' }); panel.append(ph, pb); dock.append(panel, tabs);
@@ -3645,7 +3715,7 @@ function scene2(k, p, time, W, H) {
   let cur = null;
   function open(id) {
     if (cur === id) return; park(); cur = id; const [ic, name, build] = PANELS[id];
-    pb.append(...build().filter(Boolean)); pt.textContent = ic + ' ' + name; panel.hidden = false;
+    pb.append(...build().filter(Boolean)); if (pb.firstChild && pb.firstChild.reshow) pb.firstChild.reshow(); pt.textContent = ic + ' ' + name; panel.hidden = false;
     body.classList.toggle('editing', id === 'edit'); body.classList.toggle('inpanel', id !== 'edit'); pb.scrollTop = 0;
     [...tabs.children].forEach(b => b.classList.toggle('on', b.dataset.id === id));
     chip.textContent = $('fmt').value + ' · ' + $('res').value + 'p'; setTimeout(() => window.dispatchEvent(new Event('resize')), 30);
@@ -3653,7 +3723,7 @@ function scene2(k, p, time, W, H) {
   function close() { park(); cur = null; panel.hidden = true; body.classList.remove('editing', 'inpanel'); [...tabs.children].forEach(b => b.classList.remove('on')); setTimeout(() => window.dispatchEvent(new Event('resize')), 30); }
   pc.onclick = () => { close(); };
   Object.entries(PANELS).forEach(([id, [ic, name]]) => { if (id === 'edit') return; const b = el('button', { className: 'dtab', innerHTML: ic + '<small>' + name + '</small>' }); b.dataset.id = id; b.onclick = () => cur === id ? close() : open(id); tabs.append(b); });
-  window.openTab = id => { if (PANELS[id]) open(id); };
+  window.openTab = id => { const al = ALIAS[id]; if (al) { open(al[0]); const w = pb.firstChild; if (w && w.showSection) w.showSection(al[1]); } else if (PANELS[id]) open(id); };
   window.onSel = s => { if (s) open('edit'); else if (cur === 'edit') close(); };
 
   // page layout
