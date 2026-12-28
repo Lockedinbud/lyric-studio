@@ -3824,25 +3824,39 @@ function scene2(k, p, time, W, H) {
   };
 
   // ---------- reference video analysis ----------
-  async function analyseRef(file, say) {
+  async function analyseRef(file, say, blob) {
     const isUrl = typeof file === 'string'; const v = el('video', { muted: true, playsInline: true, preload: 'auto' }); if (isUrl) v.crossOrigin = 'anonymous'; v.src = isUrl ? file : URL.createObjectURL(file); await new Promise((ok, no) => { v.onloadedmetadata = ok; v.onerror = () => no(new Error('this video file cannot be read by the browser')); });
     const dur = Math.min(v.duration || 0, 30), step = 1 / 3, n = Math.floor(dur / step); if (!n) throw new Error('video too short');
     const cw = 54, ch = Math.round(54 * (v.videoHeight / v.videoWidth)) || 96, c = el('canvas'); c.width = cw; c.height = ch; const x = c.getContext('2d', { willReadFrequently: true });
-    let lumS = 0, satS = 0, cuts = 0, prev = null; const hue = new Array(12).fill(0), white = new Array(ch).fill(0), lums = [];
+    let lumS = 0, satS = 0, cuts = 0, prev = null, moveS = 0, moveN = 0; const hue = new Array(12).fill(0), white = new Array(ch).fill(0), lums = [];
     for (let k = 0; k < n; k++) {
       v.currentTime = k * step; await new Promise(ok => { v.onseeked = ok; setTimeout(ok, 1500); }); say('Looking at the video… ' + Math.round(100 * k / n) + '%');
       x.drawImage(v, 0, 0, cw, ch); let d; try { d = x.getImageData(0, 0, cw, ch).data; } catch (e) { throw new Error('that server does not allow apps to read the video pictures (CORS)'); } let L = 0, df = 0; const cur = new Float32Array(cw * ch);
       for (let i = 0, p = 0; i < d.length; i += 4, p++) { const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = 0.2126 * r + 0.7152 * g + 0.0722 * b, sa = mx ? (mx - mn) / mx : 0; cur[p] = l; L += l; satS += sa;
         if (sa > 0.35 && mx > 70) { let h = 0, dd = mx - mn; h = mx === r ? ((g - b) / dd) % 6 : mx === g ? (b - r) / dd + 2 : (r - g) / dd + 4; hue[Math.floor(((h * 60 + 360) % 360) / 30)]++; }
         if (l > 232 && sa < 0.2) white[Math.floor(p / cw)]++; if (prev) df += Math.abs(l - prev[p]); }
-      lumS += L / (cw * ch); lums.push(L / (cw * ch)); if (prev && df / (cw * ch) > 38) cuts++; prev = cur;
+      lumS += L / (cw * ch); lums.push(L / (cw * ch)); if (prev) { const m = df / (cw * ch); if (m > 38) cuts++; else { moveS += m; moveN++; } } prev = cur;
     }
     if (!isUrl) URL.revokeObjectURL(v.src);
     const lum = lumS / n, sat = satS / n / (cw * ch), hb = hue.indexOf(Math.max(...hue)), hueDeg = hb * 30 + 15, wsum = white.reduce((a, b) => a + b, 0) / n;
     let band = -1, bv = 0; for (let r = 0; r < ch - 6; r++) { const s = white.slice(r, r + 6).reduce((a, b) => a + b, 0); if (s > bv) { bv = s; band = r + 3; } }
     const sd = Math.sqrt(lums.reduce((a, b) => a + (b - lum) * (b - lum), 0) / n);
-    return { dur, lum, sat, hueDeg, hueStrength: hue[hb] / (hue.reduce((a, b) => a + b, 0) || 1), cutsPerMin: cuts / dur * 60, textRow: wsum / (cw * ch) > 0.004 ? band / ch : null };
+    let audio = null; if (blob) { say('Listening to the audio…'); audio = await audioProfile(blob); }
+    const move = moveN ? moveS / moveN : 0;
+    return { dur, audio, move, moveLabel: move < 4 ? 'almost still' : move < 12 ? 'gentle movement' : 'lots of movement', lum, sat, hueDeg, hueStrength: hue[hb] / (hue.reduce((a, b) => a + b, 0) || 1), cutsPerMin: cuts / dur * 60, textRow: wsum / (cw * ch) > 0.004 ? band / ch : null };
   }
+  async function audioProfile(blob) {
+    try {
+      const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 8000 }); const buf = await ac.decodeAudioData(await blob.arrayBuffer()); ac.close && ac.close();
+      const d = buf.getChannelData(0), hop = Math.round(buf.sampleRate / 30), env = []; for (let i = 0; i + hop <= d.length; i += hop) { let e = 0; for (let j = 0; j < hop; j++) e += d[i + j] * d[i + j]; env.push(Math.sqrt(e / hop)); }
+      const mean = env.reduce((a, b) => a + b, 0) / (env.length || 1), sd = Math.sqrt(env.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (env.length || 1));
+      if (mean < 0.002) return { has: false, note: 'the audio track is silent' };
+      const beats = []; for (let i = 2; i < env.length - 2; i++) if (env[i] > mean + 0.6 * sd && env[i] >= env[i - 1] && env[i] > env[i + 1] && (!beats.length || i - beats[beats.length - 1] >= 8)) beats.push(i);
+      const iv = []; for (let i = 1; i < beats.length; i++) iv.push((beats[i] - beats[i - 1]) / 30); iv.sort((a, b) => a - b); let bpm = iv.length ? 60 / iv[Math.floor(iv.length / 2)] : 0; while (bpm && bpm < 70) bpm *= 2; while (bpm > 180) bpm /= 2;
+      return { has: true, bpm: Math.round(bpm), loud: +(mean * 100).toFixed(1), dur: buf.duration };
+    } catch (e) { return { has: false, note: 'no readable audio track' }; }
+  }
+  const describe = p => (p.lum < 70 ? 'dark' : p.lum > 150 ? 'bright' : 'medium') + ' picture, ' + (p.moveLabel || 'movement unknown') + ', ' + (p.cutsPerMin > 40 ? 'fast cuts' : p.cutsPerMin > 15 ? 'medium pace' : 'calm pace') + ' (' + Math.round(p.cutsPerMin || 0) + ' cuts/min), main colour ' + hsl(p.hueDeg, 0.9, 0.6) + (p.textRow != null ? ', white text ' + Math.round(p.textRow * 100) + '% down' : '') + (p.audio ? (p.audio.has ? ', audio about ' + (p.audio.bpm || '?') + ' BPM' : ', ' + p.audio.note) : '');
   const hsl = (h, s, l) => { const a = s * Math.min(l, 1 - l), f = n => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return '#' + [f(0), f(8), f(4)].map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join(''); };
 
   function applyProfile(p) {
@@ -3868,6 +3882,7 @@ function scene2(k, p, time, W, H) {
 
   // ---------- link handling ----------
   const enc = encodeURIComponent;
+  const backend = () => { try { return (localStorage.getItem('lyricStudioBackend') || '').trim().replace(/\/+$/, ''); } catch (e) { return ''; } };
   function parseLink(raw) {
     let u; try { u = new URL(raw.trim()); } catch (e) { return { err: 'That is not a web address. Paste the full link, starting with https://' }; }
     if (!/^https?:$/.test(u.protocol)) return { err: 'Only http/https links are supported.' };
@@ -3877,7 +3892,11 @@ function scene2(k, p, time, W, H) {
     if (h === 'tiktok.com' || h.endsWith('.tiktok.com')) { const id = (path.match(/\/video\/(\d+)/) || [])[1]; return { kind: 'tiktok', name: 'TikTok', id, url: u.href, embed: id ? 'https://www.tiktok.com/embed/v2/' + id : null, oembed: ['https://www.tiktok.com/oembed?url=' + enc(u.href)], vertical: true }; }
     if (h === 'instagram.com' || h === 'instagr.am') { const m = path.match(/^\/(?:[\w.]+\/)?(reel|reels|p|tv)\/([\w-]+)/); if (!m) return { err: 'That Instagram link is not a post or reel (it should contain /reel/ or /p/).' }; const t = m[1] === 'reels' ? 'reel' : m[1]; return { kind: 'instagram', name: 'Instagram', id: m[2], url: u.href, embed: 'https://www.instagram.com/' + t + '/' + m[2] + '/embed', oembed: ['https://graph.facebook.com/v25.0/instagram_oembed?url=' + enc(u.href)], vertical: true }; }
     if (h === 'facebook.com' || h === 'fb.watch' || h === 'fb.com' || h.endsWith('.facebook.com')) { if (!(h === 'fb.watch' || /video|reel|watch|share/.test(path + u.search))) return { err: 'That Facebook link does not look like a video or reel.' }; return { kind: 'facebook', name: 'Facebook', id: '', url: u.href, embed: 'https://www.facebook.com/plugins/video.php?show_text=false&href=' + enc(u.href), oembed: ['https://graph.facebook.com/v25.0/oembed_video?url=' + enc(u.href)], vertical: /reel/.test(path) }; }
-    return { err: 'This link is not from YouTube, TikTok, Instagram or Facebook, and it is not a direct video file (.mp4, .webm, .mov).' };
+    if (h === 'vimeo.com' || h === 'player.vimeo.com') { const id = (path.match(/(\d{6,})/) || [])[1]; return { kind: 'vimeo', name: 'Vimeo', id, url: u.href, embed: id ? 'https://player.vimeo.com/video/' + id : null, oembed: ['https://vimeo.com/api/oembed.json?url=' + enc(u.href)], vertical: false }; }
+    if (h === 'x.com' || h === 'twitter.com' || h === 'mobile.twitter.com') return { kind: 'x', name: 'X (Twitter)', url: u.href, embed: null, oembed: ['https://publish.twitter.com/oembed?omit_script=0&url=' + enc(u.href)], vertical: false };
+    if (h === 'reddit.com' || h.endsWith('.reddit.com') || h === 'redd.it' || h === 'v.redd.it') return { kind: 'reddit', name: 'Reddit', url: u.href, embed: null, oembed: ['https://www.reddit.com/oembed?url=' + enc(u.href)], vertical: false };
+    if (backend()) return { kind: 'resolve', name: 'Web link', url: u.href };
+    return { err: 'This link is not from a supported platform. To fetch video files from other websites (for example Wikimedia Commons or Internet Archive), set up the link service below first.' };
   }
   async function getMeta(L) {
     const tries = [...L.oembed, 'https://noembed.com/embed?url=' + enc(L.url)]; let last = '';
@@ -3919,36 +3938,69 @@ function scene2(k, p, time, W, H) {
     function showPreview(L, meta) {
       pv.textContent = '';
       if (L.kind === 'direct') { const v = el('video', { src: L.url, controls: true, playsInline: true, muted: true, crossOrigin: 'anonymous' }); v.style.cssText = 'width:100%;max-height:360px;border-radius:12px;background:#000'; pv.append(v); return; }
-      if (L.embed) { const f = el('iframe', { src: L.embed, allow: 'autoplay; encrypted-media; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' }); f.style.cssText = 'width:100%;border:0;border-radius:12px;background:#000;height:' + (L.vertical ? '460px' : '220px'); pv.append(f); }
+      if (meta && meta.html && /facebook|x|reddit/.test(L.kind)) { const f = el('iframe', { srcdoc: meta.html }); f.sandbox = 'allow-scripts allow-popups allow-same-origin'; f.style.cssText = 'width:100%;height:' + (L.vertical ? '460px' : '300px') + ';border:0;border-radius:12px;background:#fff'; pv.append(f); }
+      else if (L.embed) { const f = el('iframe', { src: L.embed, allow: 'autoplay; encrypted-media; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' }); f.style.cssText = 'width:100%;border:0;border-radius:12px;background:#000;height:' + (L.vertical ? '460px' : '220px'); pv.append(f); }
       else if (meta && meta.html) { const f = el('iframe', { srcdoc: meta.html }); f.style.cssText = 'width:100%;height:460px;border:0;border-radius:12px;background:#fff'; f.sandbox = 'allow-scripts allow-popups allow-same-origin'; pv.append(f); }
       if (meta && (meta.title || meta.author)) { const t = el('div', { textContent: [meta.title, meta.author && 'by ' + meta.author].filter(Boolean).join(' — ') }); t.style.cssText = 'font-size:13px;margin:8px 0;color:#cfd3ff'; pv.append(t); }
     }
+    const LIMIT = { YouTube: 'YouTube’s terms bar downloading videos except through YouTube’s own features', TikTok: 'TikTok only lets other apps show its videos through its embed player', Instagram: 'Instagram only lets other apps show its videos through its embed player (Meta oEmbed is for displaying posts)', Facebook: 'Facebook only lets other apps show its videos through its embed player (Meta oEmbed is for displaying posts)', Vimeo: 'Vimeo only gives download links to the video’s owner', Reddit: 'Reddit offers no authorised video download for third-party apps', 'X (Twitter)': 'X only lets other apps show posts through its embed' };
+    const bar = (st, ok, txt) => { st.textContent = (ok ? '✅ ' : '❌ ') + txt; st.style.color = ok ? '#9de8b3' : '#ffb86b'; };
+    async function fetchWithProgress(u, st, label) {
+      const r = await fetch(u); if (!r.ok) throw new Error('server answered ' + r.status); const total = +r.headers.get('content-length') || 0, rd2 = r.body && r.body.getReader ? r.body.getReader() : null, parts = []; let got = 0;
+      if (!rd2) return await r.blob();
+      for (;;) { const { done, value } = await rd2.read(); if (done) break; parts.push(value); got += value.length; st.textContent = '⏳ ' + label + ' ' + (total ? Math.round(100 * got / total) + '%' : Math.round(got / 1048576) + ' MB'); }
+      return new Blob(parts, { type: r.headers.get('content-type') || 'video/mp4' });
+    }
     async function use() {
-      const raw = link.value.trim(); checks.textContent = ''; pv.textContent = ''; ask.hidden = true; res.textContent = ''; window.refProfile = null; window.refContext = '';
+      const raw = link.value.trim(); checks.textContent = ''; pv.textContent = ''; ask.hidden = true; res.textContent = ''; bgRow.textContent = ''; window.refProfile = null; window.refContext = ''; window.refVideo = null;
       if (!raw) return chk(false, 'Paste a link first.');
       const L = parseLink(raw); if (L.err) return chk(false, L.err);
-      chk(true, 'Link is valid: ' + L.name); useBtn.disabled = true;
-      let meta = null, prof = null, ctx = [], loaded = false;
+      const B = backend(); chk(true, 'Link is valid: ' + L.name); useBtn.disabled = true;
+      let meta = null, prof = null, ctx = [], blob = null, mediaInfo = null;
       try {
-        if (L.kind === 'direct') {
-          const st = chk(null, 'Downloading the video…');
-          try { const r = await fetch(L.url); if (!r.ok) throw new Error('server answered ' + r.status); const blob = await r.blob(); if (!/video/.test(blob.type) && !/\.(mp4|webm|mov|m4v|ogv)$/i.test(L.url)) throw new Error('that file is not a video'); L.blob = blob; st.textContent = '✅ Video downloaded (' + Math.round(blob.size / 1024 / 102.4) / 10 + ' MB) and loaded into this app'; st.style.color = '#9de8b3'; loaded = true; }
-          catch (e) { st.textContent = '❌ Could not download the video: ' + (e.message === 'Failed to fetch' ? 'the server does not allow apps to download it (CORS) or you are offline' : e.message); st.style.color = '#ffb86b'; }
-          if (loaded) { showPreview({ kind: 'direct', url: URL.createObjectURL(L.blob) }, null); const st2 = chk(null, 'Analysing the editing style…'); try { prof = await analyseRef(URL.createObjectURL(L.blob), t => st2.textContent = '⏳ ' + t); st2.textContent = '✅ Style analysed: ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ' picture, ' + (prof.cutsPerMin > 40 ? 'fast cuts' : prof.cutsPerMin > 15 ? 'medium pace' : 'calm pace') + ', main colour ' + hsl(prof.hueDeg, 0.9, 0.6) + (prof.textRow != null ? ', white text ' + Math.round(prof.textRow * 100) + '% down' : ''); st2.style.color = '#9de8b3'; ctx.push('measured from the real video: ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ', ' + (prof.cutsPerMin > 40 ? 'fast cuts' : 'calm pace') + ', main colour ' + hsl(prof.hueDeg, 0.9, 0.6)); } catch (e) { st2.textContent = '❌ Could not analyse it: ' + (e.message || e); st2.style.color = '#ffb86b'; } }
-        } else {
-          const st = chk(null, 'Asking ' + L.name + ' for the video details (official embed service)…'); meta = await getMeta(L);
-          if (meta.err) { st.textContent = '❌ ' + L.name + ' did not give details (' + meta.err + '). The preview below may still work.'; st.style.color = '#ffb86b'; } else { st.textContent = '✅ Details received from ' + meta.via + (meta.title ? ': “' + meta.title.slice(0, 70) + '”' : ''); st.style.color = '#9de8b3'; if (meta.title) ctx.push('title: ' + meta.title); if (meta.author) ctx.push('creator: ' + meta.author); loaded = true; }
-          showPreview(L, meta.err ? null : meta); if (L.embed || (meta && meta.html)) { chk(true, 'The official ' + L.name + ' player was added below. If it stays blank, the video is private or ' + L.name + ' does not allow it to be embedded.'); loaded = true; }
-          const thumb = (meta && meta.thumb) || L.thumb;
-          if (thumb) { const s3 = chk(null, 'Reading the thumbnail colours…'); try { prof = await pictureProfile(thumb); s3.textContent = '✅ Thumbnail analysed: ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ' picture, main colour ' + hsl(prof.hueDeg, 0.9, 0.6); s3.style.color = '#9de8b3'; ctx.push('thumbnail is ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ', main colour ' + hsl(prof.hueDeg, 0.9, 0.6)); } catch (e) { s3.textContent = '❌ The thumbnail could not be read.'; s3.style.color = '#ffb86b'; } }
-          chk(false, L.name + ' does not allow apps to download its video file or read its frames, so the app cannot read the video’s pictures, audio, fonts or cuts. What I can use: the title, creator, thumbnail colours, and your instructions.');
+        const isFile = L.kind === 'direct' || L.kind === 'resolve';
+        if (isFile) {
+          const st = chk(null, B ? 'Asking the link service to find the video file…' : 'Downloading the video…');
+          try {
+            let src = L.url;
+            if (B) {
+              const j = await (await fetch(B + '/resolve?url=' + enc(L.url))).json();
+              if (!j.ok) { if (j.code === 'platform') { L.kind = 'platformViaBackend'; meta = j.info || {}; L.name = j.platform || L.name; throw new Error('PLATFORM:' + (j.message || '')); } throw new Error(j.message || 'the link service could not use this link'); }
+              mediaInfo = j; src = j.media; bar(st, true, 'Video file found' + (j.source ? ' on ' + j.source : '') + (j.redirected ? ' (followed ' + j.redirected + ' redirect' + (j.redirected > 1 ? 's' : '') + ')' : '') + (j.size ? ', ' + Math.round(j.size / 104857.6) / 10 + ' MB' : '')); if (j.license) chk(true, 'Licence: ' + j.license + (j.author ? ' · by ' + j.author : ''));
+            }
+            const st1 = chk(null, 'Downloading the video…'); blob = await fetchWithProgress(src, st1, 'Downloading the video'); if (!/video/.test(blob.type) && !/\.(mp4|webm|mov|m4v|ogv)/i.test(src)) throw new Error('that file is not a video'); bar(st1, true, 'Video downloaded (' + Math.round(blob.size / 104857.6) / 10 + ' MB) and stored in this app for editing');
+            if (B) st.remove(); else st.remove();
+          } catch (e) {
+            if (String(e.message).startsWith('PLATFORM:')) { st.remove(); }
+            else { bar(st, false, 'Could not get the video: ' + (e.message === 'Failed to fetch' ? (B ? 'the link service could not be reached (check its address below)' : 'this server does not allow apps to download its videos (CORS). Set up the link service below to fix this for open video files.') : e.message)); }
+          }
         }
+        if (!blob) {
+          if (L.kind === 'direct' || L.kind === 'resolve') { if (L.kind !== 'platformViaBackend') { chk(false, 'Nothing was loaded, so no editing step is offered.'); useBtn.disabled = false; return; } }
+          // platform: official details and player only
+          const st = chk(null, 'Asking ' + L.name + ' for the video details (official embed service)…');
+          if (B && !meta) { try { const j = await (await fetch(B + '/resolve?url=' + enc(L.url))).json(); meta = j.info || (j.ok === false && j.code !== 'platform' ? { err: j.message } : null); } catch (e) { meta = null; } }
+          if (!meta || (!meta.title && !meta.platform && !meta.err)) { meta = meta && meta.err ? meta : (B ? meta : await getMeta(L)); if (!meta && B) meta = await getMeta(L); }
+          if (meta && (meta.title || meta.author || meta.html || meta.thumbnail || meta.thumb)) { meta.thumb = meta.thumb || meta.thumbnail; bar(st, true, 'Details received' + (meta.title ? ': “' + meta.title.slice(0, 70) + '”' : '')); if (meta.title) ctx.push('title: ' + meta.title); if (meta.author) ctx.push('creator: ' + meta.author); }
+          else bar(st, false, L.name + ' did not give details' + (meta && meta.err ? ' (' + meta.err + ')' : '') + '.');
+          showPreview(L, meta && !meta.err ? meta : null); chk(true, 'The official ' + L.name + ' player was added below. If it says “Video unavailable”, the video is private, age-restricted, or ' + L.name + ' does not allow it to be embedded.');
+          const thumb = (meta && meta.thumb) || L.thumb;
+          if (thumb) { const s3 = chk(null, 'Reading the thumbnail colours…'); try { prof = await pictureProfile(thumb); bar(s3, true, 'Thumbnail colours read: ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ' picture, main colour ' + hsl(prof.hueDeg, 0.9, 0.6)); ctx.push('thumbnail is ' + (prof.lum < 70 ? 'dark' : prof.lum > 150 ? 'bright' : 'medium') + ', main colour ' + hsl(prof.hueDeg, 0.9, 0.6)); } catch (e) { bar(s3, false, 'The thumbnail could not be read.'); } }
+          chk(false, 'Video content NOT accessed. ' + (LIMIT[L.name] || L.name + ' does not offer a download for apps') + '. So the app cannot see this video’s frames, movement, audio or cuts, and nothing in the edit is based on them. Only the title, creator, thumbnail colours and your instructions are used. To edit with the real footage, use a direct video file link, a Wikimedia Commons / Internet Archive video, or a video you own.');
+          window.refProfile = prof; window.refContext = ctx.join('; ') + ' (video content not accessible)'; window.refLink = L; useBtn.disabled = false; ask.hidden = false; return;
+        }
+        // we really have the video: show it inside the app, analyse picture + sound
+        const url = URL.createObjectURL(blob); window.refVideo = { blob, url, info: mediaInfo, link: L };
+        const v = el('video', { src: url, controls: true, playsInline: true, muted: true }); v.style.cssText = 'width:100%;max-height:360px;border-radius:12px;background:#000'; pv.append(v);
+        if (mediaInfo && mediaInfo.title) { const t = el('div', { textContent: mediaInfo.title + (mediaInfo.author ? ' — ' + mediaInfo.author : '') }); t.style.cssText = 'font-size:13px;margin:8px 0;color:#cfd3ff'; pv.append(t); }
+        const st2 = chk(null, 'Analysing the pictures, movement and sound…');
+        try { prof = await analyseRef(url, t => st2.textContent = '⏳ ' + t, blob); bar(st2, true, 'Analysed from the real video: ' + describe(prof)); ctx.push('measured from the real video: ' + describe(prof)); }
+        catch (e) { bar(st2, false, 'Could not analyse it: ' + (e.message || e)); }
+        try { const f = new File([blob], 'reference.' + ((blob.type.split('/')[1] || 'mp4').replace(/[^a-z0-9]/g, '')), { type: blob.type || 'video/mp4' }), dt = new DataTransfer(); dt.items.add(f); $('bg').files = dt.files; $('bg').dispatchEvent(new Event('change', { bubbles: true })); chk(true, 'The video is now the background of your project: look at the preview at the top.'); }
+        catch (e) { chk(false, 'Could not place it as the background: ' + e.message); }
+        window.refProfile = prof; window.refContext = ctx.join('; '); window.refLink = L; ask.hidden = false;
       } catch (e) { chk(false, 'Something went wrong: ' + (e.message || e)); }
       useBtn.disabled = false;
-      if (!loaded) { chk(false, 'Nothing was loaded, so no editing step is offered. Try another link, or use the upload option below.'); return; }
-      bgRow.textContent = ''; if (L.kind === 'direct' && L.blob) { const bb = el('button', { textContent: '🎞 Use this video as my background footage' }); bb.onclick = () => { try { const f = new File([L.blob], 'reference.' + (L.blob.type.split('/')[1] || 'mp4'), { type: L.blob.type || 'video/mp4' }), dt = new DataTransfer(); dt.items.add(f); $('bg').files = dt.files; $('bg').dispatchEvent(new Event('change', { bubbles: true })); res.textContent = '✅ The video is now your background (see the preview at the top).'; } catch (e) { res.textContent = 'Could not set it as background: ' + e.message; } }; bgRow.append(bb); }
-      window.refProfile = prof; window.refContext = ctx.join('; ') + (L.kind === 'direct' ? '' : ' (only title, creator and thumbnail are known; the video frames are not accessible)'); window.refLink = L;
-      ask.hidden = false; ask.scrollIntoView && ask.scrollIntoView({ block: 'nearest' });
     }
     useBtn.onclick = use; link.onkeydown = e => { if (e.key === 'Enter') use(); };
     // step 3: prompt box
@@ -3978,7 +4030,12 @@ function scene2(k, p, time, W, H) {
     const up = el('input', { type: 'file', accept: 'video/*' }), upMsg = el('div', { className: 'hint' });
     up.onchange = async () => { const f = up.files[0]; if (!f) return; checks.textContent = ''; pv.textContent = ''; ask.hidden = true; const st = chk(null, 'Analysing the video…'); try { const p = await analyseRef(f, t => st.textContent = '⏳ ' + t); st.textContent = '✅ Style analysed: ' + (p.lum < 70 ? 'dark' : p.lum > 150 ? 'bright' : 'medium') + ' picture, ' + (p.cutsPerMin > 40 ? 'fast cuts' : p.cutsPerMin > 15 ? 'medium pace' : 'calm pace') + ', main colour ' + hsl(p.hueDeg, 0.9, 0.6); st.style.color = '#9de8b3'; const v = el('video', { src: URL.createObjectURL(f), controls: true, muted: true, playsInline: true }); v.style.cssText = 'width:100%;max-height:360px;border-radius:12px;background:#000'; pv.append(v); window.refProfile = p; window.refContext = 'measured from the uploaded video: ' + (p.lum < 70 ? 'dark' : 'bright') + ', main colour ' + hsl(p.hueDeg, 0.9, 0.6); ask.hidden = false; } catch (e) { st.textContent = '❌ Could not analyse it: ' + (e.message || e); st.style.color = '#ffb86b'; } up.value = ''; };
     det.append(up, upMsg);
-    w.append(el('h3', { textContent: 'Reference video link' }), link, useBtn, checks, pv, ask, det);
+    const sv = el('details', { className: 'opt' }); sv.append(el('summary', { textContent: 'Link service (fetches real video files)' }));
+    const svIn = el('input', { type: 'url', placeholder: 'https://your-name.workers.dev', value: backend() }), svSave = el('button', { textContent: 'Save and check' }), svMsg = el('div', { className: 'hint' });
+    svMsg.textContent = backend() ? 'Address saved.' : 'Not set up yet: without it, only video files from servers that allow apps to read them can be fetched. Setup (free, from your phone): 1) make a free Cloudflare account, 2) Workers → Create → Hello World, 3) Edit code, delete everything and paste the file worker.js from the zip, 4) Deploy, 5) paste the address it gives you here.';
+    svSave.onclick = async () => { const v = svIn.value.trim().replace(/\/+$/, ''); try { localStorage.setItem('lyricStudioBackend', v); } catch (e) {} if (!v) { svMsg.textContent = 'Address removed.'; return; } svMsg.textContent = 'Checking…'; try { const j = await (await fetch(v + '/health')).json(); svMsg.textContent = j && j.ok ? '✅ Link service answered (max video size ' + j.maxMB + ' MB).' : '❌ That address answered, but it is not the Lyric Studio link service.'; } catch (e) { svMsg.textContent = '❌ Could not reach it. Check the address.'; } };
+    sv.append(svIn, svSave, svMsg);
+    w.append(el('h3', { textContent: 'Reference video link' }), link, useBtn, checks, pv, ask, sv, det);
     return w;
   };
   window.aiRun = runPrompt; window.aiSnapshot = snap;

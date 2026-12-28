@@ -1,0 +1,12 @@
+LYRIC STUDIO LINK SERVICE - setup from your phone (free, about 5 minutes)
+
+What it does: it fetches real video FILES (direct .mp4/.webm/.mov links, Wikimedia Commons and Internet Archive video pages)
+so the app can load, preview, analyse and edit them. It does NOT download from YouTube, TikTok, Instagram, Facebook, X,
+Reddit or Vimeo (their terms do not allow it); for those it only returns the official title, creator and player.
+
+1. Open https://dash.cloudflare.com and make a free account.
+2. Open "Workers & Pages" -> Create -> Create Worker -> name it lyric-studio-link -> Deploy.
+3. Tap "Edit code". Select all the sample code, delete it, and paste the whole contents of worker.js. Tap Deploy.
+4. Copy the address shown (it ends with .workers.dev).
+5. In Lyric Studio: AI tab -> Reference -> "Link service" -> paste the address -> "Save and check". You should see a green tick.
+6. (Optional, safer) In the Worker's Settings -> Variables add ALLOW_ORIGIN = https://lockedinbud.github.io so only your app can use it.
