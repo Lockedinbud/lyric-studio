@@ -284,15 +284,33 @@ $('fontFile').onchange = async e => {
 $('font').onchange = () => { customFont = null; document.fonts.load('40px ' + $('font').value).catch(() => {}); };
 $('bg').onchange = async e => {
   const files = [...e.target.files];
-  bg = null; slides = [];
-  const video = files.find(f => f.type.startsWith('video'));
+  const video = files.find(f => f.type.startsWith('video') || /\.(mp4|mov|webm|m4v|3gp|mkv)$/i.test(f.name));
   if (video) {
+    (window.toast || (() => {}))('Loading the video…');
     const v = document.createElement('video');
-    v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto';
-    v.src = URL.createObjectURL(video);
-    v.onloadeddata = () => bg = v;
+    v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto'; v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+    const url = URL.createObjectURL(video); v.src = url;
+    const loaded = await new Promise(res => { let d = false; const fin = r => { if (!d) { d = true; res(r); } }; v.onloadeddata = () => fin(true); v.onerror = () => fin(false); setTimeout(() => fin(v.readyState >= 2), 15000); });
+    let why = '';
+    if (!loaded) why = 'The browser could not open this video file.';
+    else if (!v.videoWidth || !v.videoHeight) why = 'This video has sound but your phone cannot show its pictures.';
+    else {
+      try { await v.play(); v.pause(); } catch (err) { /* some phones refuse; the seek below still decodes a frame */ }
+      try { v.currentTime = Math.min(0.1, (v.duration || 1) / 2); await new Promise(r => { v.onseeked = r; setTimeout(r, 3000); }); } catch (err) {}
+      const c = document.createElement('canvas'); c.width = c.height = 8; const x = c.getContext('2d', { willReadFrequently: true });
+      try { x.drawImage(v, 0, 0, 8, 8); const d = x.getImageData(0, 0, 8, 8).data; let seen = false; for (let i = 3; i < d.length; i += 4) if (d[i]) { seen = true; break; } if (!seen) why = 'Your phone opened the video but cannot draw its pictures.'; } catch (err) { why = 'Could not read the video pictures.'; }
+    }
+    if (why) {
+      URL.revokeObjectURL(url);
+      (window.toast || (() => {}))(why + ' This is usually an H.265/HEVC or 10-bit/HDR phone video. Your old background was kept. Fix: record or convert the video as H.264 (in your camera settings choose "Most compatible"), then add it again.');
+      alert(why + '\n\nThis is usually an H.265/HEVC or HDR phone video that this browser cannot decode.\nYour old background was kept.\n\nFix: in your camera settings choose "Most compatible" (H.264) or convert the video to H.264 MP4, then add it again.');
+      return;
+    }
+    bg = v; slides = [];
+    (window.toast || (() => {}))('Video ready: ' + Math.round(v.duration) + ' s, ' + v.videoWidth + 'x' + v.videoHeight);
     return;
   }
+  bg = null; slides = [];
   if (files.length === 1 && files[0].type === 'image/gif' && window.ImageDecoder) {
     try { bg = await loadGif(files[0]); return; } catch (err) { /* use it as a still picture instead */ }
   }
@@ -1007,6 +1025,7 @@ function draw(time) {
   ctx.translate(W / 2 + sx, H / 2 + sy); ctx.scale(zoom, zoom); ctx.translate(-W / 2, -H / 2);
   if (bg) {
     const paint = (m, alpha, dx, dy, z) => {
+      if (m.tagName === 'VIDEO' && (m.readyState < 2 || !m.videoWidth)) return;
       const bw = m.videoWidth || m.naturalWidth || m.width, bh = m.videoHeight || m.naturalHeight || m.height;
       const s = Math.max(W / bw, H / bh) * (1.08 + z);
       const fl = [adj.blur > 0 && `blur(${adj.blur * H / 720}px)`, adj.b !== 100 && `brightness(${adj.b}%)`, adj.c !== 100 && `contrast(${adj.c}%)`, adj.s !== 100 && `saturate(${adj.s}%)`].filter(Boolean).join(' ');
@@ -1170,7 +1189,7 @@ $('export').onclick = async () => {
         await sound.add(part);
         sent += n;
       }
-      if (bg && bg.play) await seekVideo(bg, t % bg.duration);
+      if (bg && bg.play) await seekVideo(bg, isFinite(bg.duration) && bg.duration > 0 ? t % bg.duration : 0);
       for (const o of overlays) if (o.kind === 'video' && o.media && t >= o.t && t < o.t + o.d) await seekVideo(o.media, (o.ss + (t - o.t) * o.sp / 100) % (o.media.duration || 1));
       draw(t);
       await video.add(f / fps, 1 / fps);
@@ -1870,6 +1889,7 @@ window.FONTS=[{"n": "Playfair Display", "c": "aesthetic", "s": "", "i": false}, 
   sec.append(el('h2', { textContent: 'Timeline' }), bar, cvT, tools, info, insp);
   document.querySelector('.top').after(sec);
   const ctxT = cvT.getContext('2d');
+  window.toast = m => toast(m);
   function toast(m) { info.textContent = m; clearTimeout(toast.t); toast.t = setTimeout(() => info.textContent = '', 3500); }
 
   // ---- helpers ----
