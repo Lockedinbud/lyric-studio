@@ -173,12 +173,6 @@ body[data-anim=on] #dock::before{content:'';position:absolute;left:0;right:0;top
 #renderpill span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 .dtab{width:72px}.dtab small{white-space:nowrap;font-size:10px}
-
-.modes{display:flex;background:var(--card);border-radius:20px;padding:3px;gap:2px;flex:none}
-.modes button{width:auto;margin:0;padding:7px 11px;font-size:13px;border-radius:17px;background:transparent;box-shadow:none;border:0;color:inherit}
-.modes button.on{background:var(--acc);color:#fff}
-#bar .chip{font-size:12px;padding:8px 10px}
-.dtab[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -524,7 +518,7 @@ function wavOf(s, gain) {
 async function transcribe(blob, prompt, key, note) {
   for (let a = 0; a < 4; a++) {
     const form = new FormData();
-    form.append('file', blob, 'part.wav'); form.append('model', 'whisper-large-v3'); if (window.asrLang !== '') form.append('language', window.asrLang || 'en');
+    form.append('file', blob, 'part.wav'); form.append('model', 'whisper-large-v3'); form.append('language', 'en');
     form.append('response_format', 'verbose_json'); form.append('timestamp_granularities[]', 'word'); form.append('prompt', prompt); form.append('temperature', '0');
     let res; try { res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: form }); } catch (e) { if (a === 3) throw new Error('No internet connection.'); await new Promise(r => setTimeout(r, 2000)); continue; }
     if (res.status === 429 || res.status >= 500) { const wait = Math.min(40, +res.headers.get('retry-after') || 8 * (a + 1)); note('The free AI is busy. Waiting ' + wait + ' seconds…'); await new Promise(r => setTimeout(r, wait * 1000)); continue; }
@@ -537,10 +531,10 @@ async function transcribe(blob, prompt, key, note) {
 async function listen(rows, key, note) {
   note('Getting the song ready…');
   const dec = await new OfflineAudioContext(2, 1, 16000).decodeAudioData(await songFile.arrayBuffer());
-  const sr = 16000, total = window.asrRange ? Math.max(1, (window.asrRange.b || dec.duration) - window.asrRange.a) : dec.duration, A0 = window.asrRange ? window.asrRange.a : 0, oc = new OfflineAudioContext(1, dec.length, sr), src = oc.createBufferSource(); src.buffer = dec;
+  const sr = 16000, total = dec.duration, oc = new OfflineAudioContext(1, dec.length, sr), src = oc.createBufferSource(); src.buffer = dec;
   const hp = oc.createBiquadFilter(), lp = oc.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 110; lp.type = 'lowpass'; lp.frequency.value = 6500;
   src.connect(hp); hp.connect(lp); lp.connect(oc.destination); src.start();
-  let pcm = (await oc.startRendering()).getChannelData(0); if (window.asrRange) pcm = pcm.subarray(Math.floor(A0 * sr), Math.floor((A0 + total) * sr)); let pk = 0; for (let i = 0; i < pcm.length; i += 3) pk = Math.max(pk, Math.abs(pcm[i]));
+  const pcm = (await oc.startRendering()).getChannelData(0); let pk = 0; for (let i = 0; i < pcm.length; i += 3) pk = Math.max(pk, Math.abs(pcm[i]));
   const gain = pk > 0 ? Math.min(8, .9 / pk) : 1, CH = 28, OV = 4, step = CH - OV, n = Math.max(1, Math.ceil(Math.max(0, total - OV) / step));
   const all = []; let line = 0, fails = 0;
   for (let k = 0; k < n; k++) {
@@ -548,7 +542,7 @@ async function listen(rows, key, note) {
     note('AI is listening… part ' + (k + 1) + ' of ' + n);
     const prompt = rows.slice(Math.max(0, line - 1), line + 6).join(' ').slice(0, 600);
     let data; try { data = await transcribe(wavOf(pcm.subarray(Math.floor(cs * sr), Math.floor(ce * sr)), gain), prompt, key, note); } catch (e) { if (/key|auth|invalid|internet|busy/i.test(e.message) || ++fails > 2) throw e; continue; }
-    const ws = (data.words || []).map(w => ({ word: w.word, start: w.start + cs + A0, end: w.end + cs + A0 })), lo = k ? cs + OV / 2 : 0, hi = ce >= total - .01 ? total + 1 : ce - OV / 2, keep = ws.filter(w => w.start >= lo && w.start < hi);
+    const ws = (data.words || []).map(w => ({ word: w.word, start: w.start + cs, end: w.end + cs })), lo = k ? cs + OV / 2 : 0, hi = ce >= total - .01 ? total + 1 : ce - OV / 2, keep = ws.filter(w => w.start >= lo && w.start < hi);
     all.push(...keep);
     const tail = keep.slice(-8).map(w => norm(w.word)).filter(Boolean);   // where in the lyrics are we now?
     if (tail.length >= 3) { let best = -1, bs = 1; for (let x = Math.max(0, line - 3); x <= Math.min(rows.length - 1, line + 14); x++) { const set = new Set(rows[x].split(/\s+/).map(norm)), sc = tail.filter(w => set.has(w)).length; if (sc > bs) { bs = sc; best = x; } } if (best >= 0) line = Math.min(rows.length - 1, best + 1); }
@@ -1027,7 +1021,7 @@ function draw(time) {
 
   // everything behind the words gets a slow camera move that punches on the beat
   ctx.save();
-  const zoom = window.clipMode ? 1 : 1.02 + 0.012 * Math.sin(time / 5) + (fx.pulse ? k * 0.018 : 0);
+  const zoom = 1.02 + 0.012 * Math.sin(time / 5) + (fx.pulse ? k * 0.018 : 0);
   ctx.translate(W / 2 + sx, H / 2 + sy); ctx.scale(zoom, zoom); ctx.translate(-W / 2, -H / 2);
   if (bg) {
     const paint = (m, alpha, dx, dy, z) => {
@@ -1035,7 +1029,6 @@ function draw(time) {
       const bw = m.videoWidth || m.naturalWidth || m.width, bh = m.videoHeight || m.naturalHeight || m.height;
       const s = Math.max(W / bw, H / bh) * (1.08 + z);
       const fl = [adj.blur > 0 && `blur(${adj.blur * H / 720}px)`, adj.b !== 100 && `brightness(${adj.b}%)`, adj.c !== 100 && `contrast(${adj.c}%)`, adj.s !== 100 && `saturate(${adj.s}%)`].filter(Boolean).join(' ');
-      if (window.clipMode && window.clipPaint && m === bg && m.tagName === 'VIDEO') { clipPaint(m, alpha, W, H, fl); return; }
       ctx.globalAlpha = alpha; if (fl && 'filter' in ctx) ctx.filter = fl;
       ctx.drawImage(m, (W - bw * s) / 2 + dx, (H - bh * s) / 2 + dy, bw * s, bh * s); ctx.filter = 'none'; ctx.globalAlpha = 1;
     };
@@ -1116,8 +1109,7 @@ function draw(time) {
 }
 function preview() {
   if (!exporting) {
-    if (window.clipSync && clipSync()) {}
-    else if (bg && bg.play) {
+    if (bg && bg.play) {
       if (au.paused) bg.pause();
       else if (bg.paused) bg.play().catch(() => {});
     }
@@ -1146,7 +1138,7 @@ function slice(buf, from, length) {
 $('cancel').onclick = () => cancelled = true;
 $('export').onclick = async () => {
   if (!songFile) return alert('Add a song first.');
-  if (!window.clipMode && !lines.some(l => l.t != null)) return alert('Time your lyrics first.');
+  if (!lines.some(l => l.t != null)) return alert('Time your lyrics first.');
   if (!window.VideoEncoder) return alert('Open this page in an up-to-date Chrome, from an https:// address.');
 
   exporting = true; cancelled = false; au.pause();
@@ -1197,7 +1189,7 @@ $('export').onclick = async () => {
         await sound.add(part);
         sent += n;
       }
-      if (bg && bg.play) await seekVideo(bg, isFinite(bg.duration) && bg.duration > 0 ? (window.clipMode ? Math.min(t, bg.duration - 0.05) : t % bg.duration) : 0);
+      if (bg && bg.play) await seekVideo(bg, isFinite(bg.duration) && bg.duration > 0 ? t % bg.duration : 0);
       for (const o of overlays) if (o.kind === 'video' && o.media && t >= o.t && t < o.t + o.d) await seekVideo(o.media, (o.ss + (t - o.t) * o.sp / 100) % (o.media.duration || 1));
       draw(t);
       await video.add(f / fps, 1 / fps);
@@ -1211,7 +1203,7 @@ $('export').onclick = async () => {
     await output.finalize();
     const blob = new Blob([output.target.buffer], { type: 'video/mp4' });
     $('dl').href = URL.createObjectURL(blob);
-    $('dl').download = window.clipMode ? ((window.clipName || songFile.name.replace(/\.[^.]+$/, '')) + '.mp4') : songFile.name.replace(/\.[^.]+$/, '') + '-lyrics.mp4';
+    $('dl').download = songFile.name.replace(/\.[^.]+$/, '') + '-lyrics.mp4';
     $('dl').textContent = `⬇ Save video (${(blob.size / 1e6).toFixed(0)} MB)`;
     say('Done!' + (audioCodec === 'opus' ? ' (Audio saved as Opus.)' : ''));
   } catch (err) {
@@ -3815,7 +3807,7 @@ function scene2(k, p, time, W, H) {
   }
 
   // ---------- Auto Shorts ----------
-  function windowsFor(L, count) {
+  function windowsFor(L) {
     const total = songLen(); if (!total) return { err: 'Choose a song first (Song tab).' }; if (total <= L + 2) return { whole: true };
     const si = songInfo(), tl = timed(), norm = s => s.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim(), cnt = {}; tl.forEach(l => { const k = norm(l.text); if (k) cnt[k] = (cnt[k] || 0) + 1; });
     const starts = new Set(); tl.forEach(l => starts.add(Math.max(0, l.t - 0.4))); if (si) si.beats.filter((_, i) => i % 8 === 0).forEach(b => starts.add(b)); for (let t = 0; t < total - L; t += 5) starts.add(t);
@@ -3823,7 +3815,7 @@ function scene2(k, p, time, W, H) {
     let maxE = 0.0001; const cand = [...starts].map(s0 => { let s = Math.min(s0, total - L); if (si && si.beats.length) { let best = s, bd = 0.5; for (const b of si.beats) { const d = s - b; if (d >= 0 && d < bd) { bd = d; best = b; } } s = best; } const inW = tl.filter(l => l.t >= s && l.t < s + L), rep = inW.filter(l => cnt[norm(l.text)] > 1).length, en = mean(s, s + L); maxE = Math.max(maxE, en); return { s, e: s + L, en, lines: inW.length, rep, repFrac: inW.length ? rep / inW.length : 0, dens: inW.length / (L / 4) }; });
     cand.forEach(c => { c.score = 0.5 * (c.en / maxE) + 0.35 * c.repFrac + 0.15 * Math.min(1, c.dens) + (c.lines ? 0.05 : -0.1); });
     cand.sort((a, b) => b.score - a.score); const pick = [];
-    for (const c of cand) { if (pick.length >= (count || 3)) break; if (pick.every(p => Math.abs(p.s - c.s) >= L * 0.35)) pick.push(c); }
+    for (const c of cand) { if (pick.length >= 3) break; if (pick.every(p => Math.abs(p.s - c.s) >= L * 0.35)) pick.push(c); }
     return { list: pick };
   }
   const LOOKS = [['Reels card', 'reels', 'slam', 'word'], ['Neon player', 'neonplayer', 'pop', 'line'], ['Dark cinematic', 'darkanime', 'fade', 'word']];
@@ -4066,234 +4058,7 @@ function scene2(k, p, time, W, H) {
     w.append(el('h3', { textContent: 'Reference video link' }), link, useBtn, checks, pv, ask, sv, det);
     return w;
   };
-  window.aiRun = runPrompt; window.aiSnapshot = snap; window.aiRestore = restore; window.findWindows = windowsFor;
-})();
-
-</script>
-<script>
-// ===== Clips mode: a separate video-editing section for clippers (long video -> several vertical shorts) =====
-(() => {
-  const el = (t, p) => Object.assign(document.createElement(t), p);
-  const rd = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
-  const wr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-  const fmt = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'); };
-  const key = () => (localStorage.getItem('lyricStudioKey') || ($('key') && $('key').value) || '').trim();
-  window.clipMode = false; window.clipName = '';
-  window.clipFrame = Object.assign({ mode: 'fit', pan: 50, zoom: 100 }, rd('lyricStudioClipFrame', {}));
-  let clips = [], marks = { a: null, b: null }, info = null, batch = [], stopBatch = false, listeners = [];
-  const changed = () => listeners.forEach(f => { try { f(); } catch (e) {} });
-  const saveClips = () => { if (info) wr('lyricStudioClips:' + info.name + ':' + info.size, clips); };
-  const say = (box, t, col) => { box.textContent = t; box.style.color = col || ''; };
-
-  // ---------- a video that this phone can really show ----------
-  async function makeVideoEl(file) {
-    const v = el('video', { muted: true, playsInline: true, preload: 'auto' }); v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
-    const url = URL.createObjectURL(file); v.src = url;
-    const loaded = await new Promise(res => { let d = false; const fin = r => { if (!d) { d = true; res(r); } }; v.onloadeddata = () => fin(true); v.onerror = () => fin(false); setTimeout(() => fin(v.readyState >= 2), 20000); });
-    let why = '';
-    if (!loaded) why = 'The browser could not open this video file.';
-    else if (!v.videoWidth) why = 'This video has sound but your phone cannot show its pictures.';
-    else {
-      try { await v.play(); v.pause(); } catch (e) {}
-      try { v.currentTime = Math.min(0.1, (v.duration || 1) / 2); await new Promise(r => { v.onseeked = r; setTimeout(r, 3000); }); } catch (e) {}
-      const c = el('canvas'); c.width = c.height = 8; const x = c.getContext('2d', { willReadFrequently: true });
-      try { x.drawImage(v, 0, 0, 8, 8); const d = x.getImageData(0, 0, 8, 8).data; let seen = false; for (let i = 3; i < d.length; i += 4) if (d[i]) { seen = true; break; } if (!seen) why = 'Your phone opened the video but cannot draw its pictures.'; } catch (e) { why = 'Could not read the video pictures.'; }
-    }
-    if (why) { URL.revokeObjectURL(url); return { why: why + ' This is usually an H.265/HEVC or HDR video. Re-save it as H.264 (camera setting “Most compatible”) and try again.' }; }
-    v.currentTime = 0; v.loop = false; return { v, url };
-  }
-  const safe = s => String(s || 'clip').replace(/[^\p{L}\p{N} ._-]+/gu, '').trim().slice(0, 40) || 'clip';
-
-  function applyClipLook() { // clean starting look for clips: no ambient effects, white bold captions at the lower third
-    $('template').value = 'clean'; $('dim').value = 0; $('fmt').value = '9:16'; setPreviewSize();
-    Object.assign(fx, { parts: false, leaks: false, dots: false, title: false, pulse: false, vig: false, glow: false, bars: false, bar: false, glitch: false, shake: false, fade: false });
-    Object.keys(window.fxs || {}).forEach(k => { fxs[k].on = 0; }); Object.keys(window.postfx || {}).forEach(k => { postfx[k].on = 0; });
-    window.__capPreset('bold');
-  }
-  async function loadVideo(file, out) {
-    say(out, 'Opening the video…');
-    const m = await makeVideoEl(file); if (m.why) { say(out, '❌ ' + m.why, '#ffb86b'); return false; }
-    const dur = m.v.duration; if (!isFinite(dur) || dur < 1) { say(out, '❌ Could not read the length of this video.', '#ffb86b'); return false; }
-    if (dur > 1800) { say(out, '❌ This video is ' + Math.round(dur / 60) + ' minutes long. This app needs the video’s sound in memory, so the limit on a phone is 30 minutes. Cut it into shorter parts first.', '#ffb86b'); return false; }
-    if (dur > 720 && !confirm('This video is ' + Math.round(dur / 60) + ' minutes long. Phones with little memory may crash while exporting. Continue?')) return false;
-    try { if (bg && bg.src) URL.revokeObjectURL(bg.src); } catch (e) {}
-    songFile = file; au.src = URL.createObjectURL(file); try { au.load(); } catch (e) {}
-    bg = m.v; slides = []; lines = []; next = 0; trim.a = 0; trim.b = 0; try { showLines(); } catch (e) {}
-    envE = []; envK = []; envB = []; try { analyse(file); } catch (e) {}
-    info = { name: file.name, size: file.size, dur, w: m.v.videoWidth, h: m.v.videoHeight };
-    window.clipMode = true; clips = rd('lyricStudioClips:' + info.name + ':' + info.size, []); marks = { a: null, b: null }; batch = [];
-    changed(); say(out, '✅ Video ready: ' + fmt(dur) + ', ' + info.w + '×' + info.h + (info.w > info.h ? ' (landscape: shown with a blurred background in 9:16)' : '')); return true;
-  }
-
-  // ---------- keep the picture in step with the sound while previewing ----------
-  window.clipSync = () => {
-    if (!window.clipMode || !bg || !bg.play) return false;
-    bg.muted = true; bg.loop = false; const t = au.currentTime;
-    if (trim.b && t >= trim.b && !au.paused) { au.pause(); au.currentTime = trim.a || 0; }
-    if (au.paused) { if (!bg.paused) bg.pause(); if (Math.abs(bg.currentTime - t) > 0.04 && !bg.seeking) bg.currentTime = t; }
-    else { if (bg.paused) bg.play().catch(() => {}); if (Math.abs(bg.currentTime - t) > 0.3 && !bg.seeking) bg.currentTime = t; }
-    return true;
-  };
-
-  // ---------- reframing (9:16 from any video) ----------
-  const small = el('canvas');
-  window.clipPaint = (m, alpha, W, H, fl) => {
-    const bw = m.videoWidth, bh = m.videoHeight, F = clipFrame; if (!bw || !bh) return;
-    ctx.save(); ctx.globalAlpha = alpha;
-    if (F.mode === 'fit') {
-      const sw = Math.max(16, Math.round(W / 14)), sh = Math.max(16, Math.round(H / 14)); if (small.width !== sw || small.height !== sh) { small.width = sw; small.height = sh; }
-      const sc = small.getContext('2d'), cs = Math.max(sw / bw, sh / bh); sc.drawImage(m, (sw - bw * cs) / 2, (sh - bh * cs) / 2, bw * cs, bh * cs);
-      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; if (fl && 'filter' in ctx) ctx.filter = fl; ctx.drawImage(small, 0, 0, W, H); ctx.filter = 'none';
-      ctx.fillStyle = 'rgba(0,0,0,0.38)'; ctx.fillRect(0, 0, W, H);
-      const s = Math.min(W / bw, H / bh) * (F.zoom / 100); if (fl && 'filter' in ctx) ctx.filter = fl; ctx.drawImage(m, (W - bw * s) / 2, (H - bh * s) / 2, bw * s, bh * s);
-    } else {
-      const s = Math.max(W / bw, H / bh) * (F.zoom / 100), ex = bw * s - W, ey = bh * s - H; if (fl && 'filter' in ctx) ctx.filter = fl;
-      ctx.drawImage(m, ex > 0 ? -ex * F.pan / 100 : (W - bw * s) / 2, ey > 0 ? -ey * (F.panY == null ? 50 : F.panY) / 100 : (H - bh * s) / 2, bw * s, bh * s);
-    }
-    ctx.filter = 'none'; ctx.restore();
-  };
-
-  // ---------- captions ----------
-  const PRESETS = {
-    bold: ['Bold white', { font: 'Montserrat', color: '#ffffff', accent: '#ffe94a', olW: 7, glow: 0, tanim: 'pop', gran: 'word', emph: 'accent', tcase: 'upper', size: 8, pos: 72 }],
-    yellow: ['Yellow impact', { font: 'Anton', color: '#ffe94a', accent: '#ffffff', olW: 9, glow: 0, tanim: 'slam', gran: 'word', emph: 'accent', tcase: 'upper', size: 9, pos: 70 }],
-    neon: ['Neon', { font: 'Orbitron', color: '#ffffff', accent: '#2de2ff', olW: 0, glow: 22, tanim: 'pop', gran: 'word', emph: 'accent', tcase: 'upper', size: 7, pos: 72 }],
-    minimal: ['Minimal', { font: 'Inter', color: '#ffffff', accent: '#ffffff', olW: 0, glow: 0, tanim: 'fade', gran: 'line', emph: 'off', tcase: 'as', size: 6, pos: 78 }]
-  };
-  window.__capPreset = id => {
-    const p = PRESETS[id][1]; const n = [...$('font').options].find(o => o.textContent === p.font); if (n) { try { ensureFont(p.font); } catch (e) {} $('font').value = n.value; }
-    $('color').value = p.color; $('accent').value = p.accent; sty.olW = p.olW; sty.olCol = '#000000'; sty.glow = p.glow; sty.glowCol = p.accent; sty.shOn = 1; tanim = p.tanim; sty.gran = p.gran; sty.emphMode = p.emph; tcase = p.tcase; $('size').value = p.size; $('pos').value = p.pos; posX = 50;
-    try { saveFx(); save(); styleBridge.saveSty(); } catch (e) {}
-  };
-  async function makeCaptions(note, range, lang) {
-    if (!key()) throw new Error('Paste your Groq key first (the box in this tab).');
-    if (!songFile) throw new Error('Import a video first.');
-    window.asrLang = lang || ''; window.asrRange = range || null;
-    let heard; try { heard = await listen([], key(), note); } finally { window.asrRange = null; window.asrLang = undefined; }
-    const ws = heard.list.map(w => ({ w: String(w.word).trim(), s: w.start, e: w.end })).filter(w => w.w);
-    const out = []; let cur = [];
-    const flush = () => { if (!cur.length) return; out.push({ t: cur[0].s, text: cur.map(x => x.w).join(' '), wt: cur.map(x => x.s), we: cur.map(x => x.e), end: cur[cur.length - 1].e + 0.3 }); cur = []; };
-    ws.forEach(w => { const prev = cur[cur.length - 1]; if (prev && (w.s - prev.e > 0.6 || cur.length >= 4 || cur.map(x => x.w).join(' ').length > 22 || (/[.?!]$/.test(prev.w) && cur.length >= 2))) flush(); cur.push(w); }); flush();
-    out.forEach((l, i) => { const n = out[i + 1]; if (n && n.t < l.end) l.end = Math.max(l.t + 0.3, n.t); });
-    if (range) lines = lines.filter(l => l.t < range.a || l.t >= (range.b || 1e9)).concat(out).sort((p, q) => p.t - q.t); else lines = out;
-    next = 0; try { showLines(); save(); } catch (e) {} return out.length;
-  }
-
-  // ---------- best moments ----------
-  async function llmClips(count) {
-    const L = lines.filter(l => l.t != null && l.text); let tx = L.map(l => '[' + Math.round(l.t) + 's] ' + l.text).join('\n'); if (tx.length > 22000) { const step = Math.ceil(tx.length / 22000); tx = L.filter((_, i) => i % step === 0).map(l => '[' + Math.round(l.t) + 's] ' + l.text).join('\n'); }
-    const sys = 'You pick the best short-form clips (YouTube Shorts / TikTok / Reels) from a video transcript with timestamps in seconds. Return JSON only: {"clips":[{"start":number,"end":number,"title":"short catchy title","reason":"why it works"}]}. Each clip 15 to 60 seconds, start at the beginning of a sentence, no overlaps, at most ' + count + ' clips, best first. Prefer hooks, surprises, strong opinions, funny or emotional moments, complete thoughts.';
-    const r = await fetch('https://api.groq.com/openai/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key() }, body: JSON.stringify({ model: 'llama-3.3-70b-versatile', temperature: 0.3, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sys }, { role: 'user', content: tx }] }) });
-    if (!r.ok) throw new Error('Groq answered ' + r.status + (r.status === 401 ? ' (key not accepted)' : r.status === 429 ? ' (too many requests, wait a minute)' : ''));
-    const j = JSON.parse((await r.json()).choices[0].message.content), dur = info ? info.dur : au.duration, got = [];
-    (j.clips || []).forEach(c => { let a = +c.start, b = +c.end; if (!isFinite(a) || !isFinite(b)) return; a = Math.max(0, a); b = Math.min(dur, b); if (b - a < 8 || b - a > 90) return; const near = L.reduce((best, l) => Math.abs(l.t - a) < Math.abs(best.t - a) ? l : best, L[0]); if (Math.abs(near.t - a) < 3) a = near.t; if (got.every(g => b <= g.a || a >= g.b)) got.push({ a: +a.toFixed(1), b: +b.toFixed(1), name: safe(c.title), why: String(c.reason || '').slice(0, 120) }); });
-    return got;
-  }
-  function energyClips(count) { const r = findWindows(Math.max(8, Math.min(30, Math.floor(((info && info.dur) || 60) / 2))), count); if (r.err) throw new Error(r.err); return (r.list || []).map((c, i) => ({ a: +c.s.toFixed(1), b: +c.e.toFixed(1), name: 'Moment ' + (i + 1), why: 'loud, energetic part' + (c.rep ? ', repeated lines' : '') })); }
-
-  // ---------- panels ----------
-  const grid = (items, isOn, onPick) => { const g = el('div', { className: 'grid' }); items.forEach(([id, n]) => { const b = el('button', { textContent: n }); b.onclick = () => { onPick(id); [...g.children].forEach((x, i) => x.classList.toggle('on', items[i][0] === id)); }; if (isOn(id)) b.className = 'on'; g.append(b); }); return g; };
-  const slider = (label, min, max, val, on) => { const w = el('div'), l = el('label'), i = el('input', { type: 'range', min, max, value: val }); l.textContent = label + ': ' + val; i.oninput = () => { l.textContent = label + ': ' + i.value; on(+i.value); }; w.append(l, i); return w; };
-
-  let pVideo = null, pClips = null, pFrame = null, pCap = null, pCapStyle = null;
-  window.styleUI.clipVideo = function () {
-    if (pVideo) return pVideo; const w = el('div'), st = el('div', { className: 'hint' }), inp = el('input', { type: 'file', accept: 'video/*' }); inp.hidden = true;
-    const pick = el('button', { textContent: '＋ Import a video' }); pick.onclick = () => inp.click(); window.clipPick = () => inp.click();
-    const det = el('div', { className: 'hint' }); const draw2 = () => { det.textContent = info ? info.name + '\n' + fmt(info.dur) + ' · ' + info.w + '×' + info.h + ' · ' + Math.round(info.size / 1048576) + ' MB' : ''; det.style.whiteSpace = 'pre-line'; }; listeners.push(draw2);
-    inp.onchange = async () => { if (!inp.files[0]) return; pick.disabled = true; await loadVideo(inp.files[0], st); pick.disabled = false; inp.value = ''; if (window.clipMode && info) { try { openTab('clips'); } catch (e) {} } };
-    w.append(el('h3', { textContent: 'Your video' }), pick, inp, st, det, el('div', { className: 'hint', textContent: 'Tip: for the best result use a video up to about 10 minutes. Longer videos (max 30 min) need a lot of phone memory to export. Cut very long streams into parts first.' }),
-      el('div', { className: 'hint', textContent: 'The video stays on your phone; nothing is uploaded unless you use the caption or AI buttons (they send audio or text to Groq with your own key).' })); draw2(); return (pVideo = w);
-  };
-  window.styleUI.clipFrame = function () {
-    if (pFrame) return pFrame; const w = el('div'); const F = clipFrame, sv = () => wr('lyricStudioClipFrame', F);
-    const modeG = grid([['fit', 'Fit + blurred background'], ['fill', 'Fill (crop to 9:16)']], id => F.mode === id, id => { F.mode = id; sv(); refresh(); });
-    const shapeG = grid([['9:16', '9:16 Shorts'], ['1:1', '1:1 Square'], ['16:9', '16:9 Wide']], id => $('fmt').value === id, id => { $('fmt').value = id; setPreviewSize(); try { save(); } catch (e) {} });
-    const zoomS = slider('Zoom', 100, 250, F.zoom, v => { F.zoom = v; sv(); }), panS = slider('Move left/right (Fill mode)', 0, 100, F.pan, v => { F.pan = v; sv(); }), panY = slider('Move up/down (Fill mode)', 0, 100, F.panY == null ? 50 : F.panY, v => { F.panY = v; sv(); });
-    const box = el('div'); function refresh() { panS.hidden = panY.hidden = F.mode !== 'fill'; } refresh();
-    w.append(el('h3', { textContent: 'Frame' }), el('label', { textContent: 'Video shape' }), shapeG, el('label', { textContent: 'How the video fills the screen' }), modeG, zoomS, panS, panY, el('div', { className: 'hint', textContent: 'Fit keeps the whole picture and fills the empty space with a blurred copy (nothing is cut off, nothing is stretched). Fill crops the sides; move it to keep the person in frame.' })); return (pFrame = w);
-  };
-  window.styleUI.clipList = function () {
-    if (pClips) return pClips; const w = el('div'), msg = el('div', { className: 'hint' }), mk = el('div', { className: 'hint' }), list = el('div'), finder = el('div'), out = el('div');
-    const mkTxt = () => { mk.textContent = 'Start: ' + (marks.a == null ? '—' : fmt(marks.a)) + '   End: ' + (marks.b == null ? '—' : fmt(marks.b)) + '   Playhead: ' + fmt(au.currentTime); };
-    const bA = el('button', { textContent: '[ Start here' }), bB = el('button', { textContent: '] End here' }), bAdd = el('button', { textContent: '＋ Save clip' }), r1 = el('div', { className: 'row' });
-    [bA, bB, bAdd].forEach(b => b.style.cssText = 'margin:4px 0;font-size:13px;padding:10px 2px'); r1.append(bA, bB, bAdd);
-    bA.onclick = () => { marks.a = au.currentTime; mkTxt(); }; bB.onclick = () => { marks.b = au.currentTime; mkTxt(); };
-    bAdd.onclick = () => { if (!info) return say(msg, 'Import a video first.', '#ffb86b'); if (marks.a == null || marks.b == null || marks.b - marks.a < 1) return say(msg, 'Play the video, tap “Start here” where the clip begins and “End here” where it ends (at least 1 second).', '#ffb86b'); add({ a: +marks.a.toFixed(1), b: +marks.b.toFixed(1), name: 'Clip ' + (clips.length + 1) }); marks = { a: null, b: null }; mkTxt(); say(msg, '✅ Clip saved.', '#9de8b3'); };
-    function add(c) { c.id = Date.now() + Math.random(); clips.push(c); saveClips(); draw3(); }
-    function select(c) { trim.a = c.a; trim.b = c.b; window.clipName = safe(c.name); au.currentTime = c.a; try { save(); } catch (e) {} }
-    function draw3() {
-      list.textContent = ''; if (!clips.length) list.append(el('div', { className: 'hint', textContent: 'Your clips appear here. Each one becomes its own short.' }));
-      clips.forEach((c, i) => {
-        const d = el('div'); d.style.cssText = 'background:var(--card);border-radius:12px;padding:9px;margin:7px 0' + (trim.a === c.a && trim.b === c.b ? ';outline:2px solid var(--acc)' : '');
-        const nm = el('input', { type: 'text', value: c.name }); nm.style.cssText = 'font-size:14px;padding:6px;margin:0 0 4px'; nm.onchange = () => { c.name = nm.value; saveClips(); };
-        const t = el('div', { textContent: fmt(c.a) + ' → ' + fmt(c.b) + '  (' + Math.round(c.b - c.a) + ' s)' + (c.why ? ' · ' + c.why : '') , className: 'hint' }); t.style.cssText = 'white-space:normal;margin:0 0 6px';
-        const row = el('div', { className: 'row' }), pv = el('button', { textContent: '▶ Play' }), us = el('button', { textContent: '✔ Edit this' }), tr = el('button', { textContent: '✂ Adjust' }), del = el('button', { textContent: '✕' });
-        [pv, us, tr, del].forEach(b => b.style.cssText = 'margin:0;padding:8px 2px;font-size:12px'); del.style.flex = '0 0 40px';
-        pv.onclick = () => { select(c); draw3(); au.play(); }; us.onclick = () => { select(c); draw3(); say(msg, 'Now editing “' + c.name + '”. Style it in Captions / Text / Effects, then Export.', '#9de8b3'); };
-        tr.onclick = () => { marks = { a: c.a, b: c.b }; mkTxt(); clips.splice(i, 1); saveClips(); draw3(); say(msg, 'Move the playhead and tap “Start here” / “End here” to change it, then “Save clip”.'); };
-        del.onclick = () => { clips.splice(i, 1); saveClips(); draw3(); };
-        row.append(pv, us, tr, del); d.append(nm, t, row); list.append(d);
-      });
-    }
-    // finder
-    const fb = el('button', { textContent: '🔥 Find the best moments (AI)' }), fm = el('div', { className: 'hint' });
-    fb.onclick = async () => {
-      if (!info) return say(fm, 'Import a video first.', '#ffb86b'); fb.disabled = true; finder.textContent = ''; say(fm, 'Looking…');
-      try {
-        let r, how; if (key() && lines.filter(l => l.t != null).length > 8) { how = 'Picked by AI from the captions'; r = await llmClips(6); } else { how = 'Picked by loudness (make captions and add your Groq key for smarter picks)'; r = energyClips(6); }
-        say(fm, r.length ? how + ': ' + r.length + ' moments.' : 'Nothing found. Make captions first, or try a longer video.');
-        r.forEach(c => { const d = el('div'); d.style.cssText = 'background:var(--card);border-radius:12px;padding:9px;margin:7px 0'; const b = el('b', { textContent: c.name + '  ' + fmt(c.a) + ' → ' + fmt(c.b) }); b.style.display = 'block'; const y = el('small', { textContent: c.why }); y.style.cssText = 'display:block;white-space:normal;color:#aab;margin:3px 0 6px'; const row = el('div', { className: 'row' }), p = el('button', { textContent: '▶ Preview' }), a = el('button', { textContent: '＋ Save clip' }); [p, a].forEach(x => x.style.cssText = 'margin:0;padding:8px 2px;font-size:13px'); p.onclick = () => { au.currentTime = c.a; au.play(); setTimeout(() => au.pause(), Math.min(8, c.b - c.a) * 1000); }; a.onclick = () => { add({ a: c.a, b: c.b, name: c.name, why: c.why }); a.disabled = true; a.textContent = '✔ Saved'; }; row.append(p, a); d.append(b, y, row); finder.append(d); });
-      } catch (e) { say(fm, '❌ ' + (e.message || e), '#ffb86b'); }
-      fb.disabled = false;
-    };
-    // batch
-    const ba = el('button', { textContent: '📤 Export all clips as separate videos' }), bs = el('button', { textContent: '■ Stop after this one' }), bm = el('div', { className: 'hint' });
-    ba.onclick = async () => {
-      if (!clips.length) return say(bm, 'Save at least one clip first.', '#ffb86b'); if (!window.VideoEncoder) return say(bm, 'Open the app in an up-to-date Chrome.', '#ffb86b');
-      ba.disabled = true; stopBatch = false; batch = []; out.textContent = '';
-      for (let i = 0; i < clips.length && !stopBatch; i++) {
-        const c = clips[i]; select(c); say(bm, 'Exporting ' + (i + 1) + ' of ' + clips.length + ': ' + c.name + '. Keep this screen open.'); $('dl').textContent = ''; $('dl').removeAttribute('href');
-        await $('export').onclick(); const ok = /Save video/.test($('dl').textContent);
-        const r = { name: c.name, ok, href: $('dl').href, file: $('dl').download, label: $('dl').textContent, msg: $('status').textContent }; batch.push(r);
-        const row = el('div'); row.style.cssText = 'margin:6px 0'; if (ok) { const a = el('a', { href: r.href, download: r.file, textContent: '⬇ ' + r.name + ' — ' + r.label.replace('⬇ Save video ', '') }); a.style.cssText = 'display:block;padding:10px;border-radius:10px;background:var(--acc);color:#fff;text-decoration:none;text-align:center'; row.append(a); } else row.append(el('div', { className: 'hint', textContent: '❌ ' + r.name + ': ' + r.msg })); out.append(row);
-        if (!ok) break;
-      }
-      say(bm, batch.filter(b => b.ok).length + ' of ' + clips.length + ' videos finished. Tap each green button to save it to your phone.', '#9de8b3'); ba.disabled = false; draw3();
-    };
-    bs.onclick = () => { stopBatch = true; $('cancel').click(); };
-    const top = el('div', { className: 'hint', textContent: 'Play your video, mark where a clip starts and ends, and save it. Or let the AI find the best moments.' });
-    w.append(el('h3', { textContent: 'Clips' }), top, mk, r1, msg, list, fb, fm, finder, el('h3', { textContent: 'Export' }), ba, bs, bm, out, el('div', { className: 'hint', textContent: 'Every clip is exported with the same look, captions and frame settings. Export is done on your phone and takes roughly as long as the clip.' }));
-    listeners.push(() => { draw3(); mkTxt(); }); setInterval(() => { if (w.isConnected) mkTxt(); }, 500); mkTxt(); draw3(); return (pClips = w);
-  };
-  window.styleUI.capMake = function () {
-    if (pCap) return pCap; const w = el('div'), st = el('div', { className: 'hint' }), ky = el('input', { type: 'password', placeholder: 'Groq key (gsk_…), stays on this phone', autocomplete: 'off' });
-    ky.value = key(); ky.onchange = () => { try { localStorage.setItem('lyricStudioKey', ky.value.trim()); if ($('key')) { $('key').value = ky.value.trim(); $('key').dispatchEvent(new Event('change', { bubbles: true })); } } catch (e) {} };
-    const lang = el('select'); [['', 'Detect the language automatically'], ['en', 'English'], ['ur', 'Urdu'], ['hi', 'Hindi'], ['ar', 'Arabic'], ['es', 'Spanish'], ['fr', 'French'], ['pt', 'Portuguese'], ['de', 'German'], ['tr', 'Turkish'], ['id', 'Indonesian']].forEach(([v, n]) => lang.append(el('option', { value: v, textContent: n })));
-    const g1 = el('button', { textContent: '💬 Make captions for the whole video' }), g2 = el('button', { textContent: '💬 Captions for the selected clip only' });
-    const run = async (range) => { ky.onchange(); [g1, g2].forEach(b => b.disabled = true); try { const n = await makeCaptions(m => say(st, m), range, lang.value); say(st, '✅ ' + n + ' caption lines made. Tap a line in the timeline to fix words. Style them in the next section.', '#9de8b3'); } catch (e) { say(st, '❌ ' + (e.message || e), '#ffb86b'); } [g1, g2].forEach(b => b.disabled = false); };
-    g1.onclick = () => { if (!info) return say(st, 'Import a video first.', '#ffb86b'); run(null); }; g2.onclick = () => { if (!info) return say(st, 'Import a video first.', '#ffb86b'); if (!trim.b) return say(st, 'Pick a clip first (Clips → “Edit this”).', '#ffb86b'); run({ a: trim.a, b: trim.b }); };
-    w.append(el('h3', { textContent: 'Automatic captions' }), el('label', { textContent: 'Groq key' }), ky, el('label', { textContent: 'Language' }), lang, g1, g2, st, el('div', { className: 'hint', textContent: 'The video’s sound is cut into short pieces and sent to Groq’s Whisper AI with your own free key. Words get exact timing, so captions can highlight word by word.' })); return (pCap = w);
-  };
-  window.styleUI.capStyle = function () {
-    if (pCapStyle) return pCapStyle; const w = el('div'); const g = el('div', { className: 'grid' }); Object.entries(PRESETS).forEach(([id, [n]]) => { const b = el('button', { textContent: n }); b.onclick = () => { __capPreset(id); [...g.children].forEach(x => x.classList.toggle('on', x === b)); }; g.append(b); });
-    w.append(el('h3', { textContent: 'Caption style' }), g, el('div', { className: 'hint', textContent: 'Pick a starting style, then fine-tune fonts, colours, glow and animation in the Text tab. Drag the captions on the preview to move them.' })); return (pCapStyle = w);
-  };
-
-  // ---------- switching between Lyrics and Clips ----------
-  const store = {}; let cur = 'lyrics';
-  const grab = () => ({ songFile, auSrc: au.getAttribute('src') || '', bg, slides, lines, envE, envK, envB, snap: aiSnapshot(), clips, info, marks, mode: window.clipMode });
-  function put(s) {
-    songFile = s.songFile; if (s.auSrc) au.src = s.auSrc; else { au.removeAttribute('src'); try { au.load(); } catch (e) {} }
-    bg = s.bg; slides = s.slides; lines = s.lines; next = 0; envE = s.envE; envK = s.envK; envB = s.envB; clips = s.clips; info = s.info; marks = s.marks; window.clipMode = s.mode; if (s.snap) aiRestore(s.snap); try { showLines(); } catch (e) {}
-  }
-  window.currentMode = () => cur;
-  window.switchMode = m => {
-    if (m === cur) return; try { au.pause(); } catch (e) {} if (bg && bg.pause) bg.pause(); store[cur] = grab(); cur = m;
-    if (store[m]) put(store[m]);
-    else { songFile = null; au.removeAttribute('src'); try { au.load(); } catch (e) {} bg = null; slides = []; lines = []; next = 0; envE = []; envK = []; envB = []; clips = []; info = null; marks = { a: null, b: null }; window.clipMode = m === 'clips'; trim.a = 0; trim.b = 0; if (m === 'clips') applyClipLook(); }
-    changed(); window.modeChanged && modeChanged(m);
-  };
-  window.clipDebug = () => ({ clips, info, marks, batch });
+  window.aiRun = runPrompt; window.aiSnapshot = snap;
 })();
 
 </script>
@@ -4345,15 +4110,6 @@ function scene2(k, p, time, W, H) {
   const once = f => { let w; return () => w || (w = f()); };
   const R = x => { if (x && x.refresh) x.refresh(); return x; };
   const PANELS = {
-    clips: ['✂️', 'Clips', once(() => [sections([
-      ['📥 Video', () => [R(styleUI.clipVideo())]],
-      ['✂️ Clips', () => [R(styleUI.clipList())]],
-      ['🖼 Frame', () => [R(styleUI.clipFrame())]]
-    ])])],
-    caps: ['💬', 'Captions', once(() => [sections([
-      ['💬 Make', () => [R(styleUI.capMake())]],
-      ['🎨 Style', () => [R(styleUI.capStyle())]]
-    ])])],
     ai: ['🤖', 'AI', once(() => [sections([
       ['💬 Ask AI', () => [R(styleUI.aiAsk())]],
       ['⚡ Auto Shorts', () => [R(styleUI.ai2())]],
@@ -4390,7 +4146,6 @@ function scene2(k, p, time, W, H) {
   };
   // old tab names still work (used by the theme shortcuts)
   const ALIAS = { find: ['song', 0], audio: ['song', 1], lyrics: ['song', 2], themes: ['look', 1], bg: ['look', 0], atmo: ['fx', 0], filters: ['fx', 2] };
-  const MODE_TABS = { lyrics: ['ai', 'song', 'text', 'look', 'fx', 'sounds', 'overlay', 'format', 'export'], clips: ['clips', 'caps', 'text', 'fx', 'sounds', 'ai', 'overlay', 'format', 'export'] };
   const dock = el('div', { id: 'dock' }), tabs = el('div', { className: 'dtabs' }), panel = el('div', { className: 'panel', hidden: true });
   const ph = el('div', { className: 'phead' }), pt = el('b'), pc = el('button', { className: 'pdone', textContent: '✓' }); ph.append(pt, pc);
   const pb = el('div', { className: 'pbody' }); panel.append(ph, pb); dock.append(panel, tabs);
@@ -4416,10 +4171,8 @@ function scene2(k, p, time, W, H) {
   const app = el('div', { id: 'app' }), hdr = el('div', { id: 'bar' }), stage = el('div', { id: 'stage' });
   const chip = el('button', { className: 'chip', textContent: '' }); chip.onclick = () => open('format');
   const exp = el('button', { className: 'expbtn', textContent: 'Export' }); exp.onclick = () => open('export');
-  const modes = el('div', { className: 'modes' }), mL = el('button', { textContent: '🎵 Lyrics' }), mC = el('button', { textContent: '✂️ Clips' }); modes.append(mL, mC);
-  mL.onclick = () => switchMode('lyrics'); mC.onclick = () => switchMode('clips');
-  hdr.append(modes, chip, exp);
-  const empty = el('div', { className: 'empty0' }); const eb = el('button', { textContent: '＋ Add your song to start' }); eb.onclick = () => { if (currentMode() === 'clips') { openTab('clips'); window.clipPick && clipPick(); } else $('song').click(); }; empty.append(eb); stage.append(cv, empty);
+  hdr.append(el('b', { textContent: '🎵 Lyric Studio' }), chip, exp);
+  const empty = el('div', { className: 'empty0' }); const eb = el('button', { textContent: '＋ Add your song to start' }); eb.onclick = () => $('song').click(); empty.append(eb); stage.append(cv, empty);
   const bars = tl.querySelector('.tlbar'), tools = tl.querySelector('.tltools'), info = tl.querySelector('.tlinfo'), cvT = $('tl');
   tl.querySelector('h2').remove(); tl.append(bars, cvT, tools, info);
   app.append(hdr, stage, tl, dock);
@@ -4429,12 +4182,6 @@ function scene2(k, p, time, W, H) {
   // the little hint under the preview
   [...document.querySelectorAll('body > div')].forEach(d => { if (/Drag the preview/.test(d.textContent) && d !== app && !d.children.length) d.remove(); });
   chip.textContent = $('fmt').value + ' · ' + $('res').value + 'p';
-  window.modeChanged = m => {
-    close(); const ok = MODE_TABS[m]; [...tabs.children].forEach(b => { b.hidden = !ok.includes(b.dataset.id); }); tabs.append(...ok.map(id => [...tabs.children].find(b => b.dataset.id === id)).filter(Boolean));
-    mL.classList.toggle('on', m === 'lyrics'); mC.classList.toggle('on', m === 'clips'); eb.textContent = m === 'clips' ? '＋ Add your video to start' : '＋ Add your song to start';
-    chip.textContent = $('fmt').value + ' · ' + $('res').value + 'p'; if (m === 'clips' && !au.src) setTimeout(() => open('clips'), 50);
-  };
-  modeChanged('lyrics');
   // export progress bar follows the status text ("... 42% ...")
   new MutationObserver(() => { const m = /(\d+)\s*%/.exec($('status').textContent); xp.style.display = m ? 'block' : 'none'; if (m) xi.style.width = Math.min(100, +m[1]) + '%'; }).observe($('status'), { childList: true, characterData: true, subtree: true });
   xp.style.display = 'none';
